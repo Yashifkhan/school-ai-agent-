@@ -1,5 +1,7 @@
 
 from langgraph.graph import StateGraph, START, END
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 from app.agent.state import AgentState
 
@@ -68,4 +70,12 @@ builder.add_edge("clarification", END)
 
 
 # Compile graph
-agent_graph = builder.compile()
+agent_graph = builder.compile(
+    checkpointer=MemorySaver(
+        serde=JsonPlusSerializer(
+            allowed_msgpack_modules=[
+                ("app.schemas.routing", "QueryClassification"),
+            ],
+        ),
+    ),
+)

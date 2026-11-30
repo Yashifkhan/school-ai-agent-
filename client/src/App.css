@@ -241,10 +241,46 @@ textarea:focus-visible {
   margin-top: 3px;
 }
 
+.conversation-list {
+  display: grid;
+  gap: 3px;
+  margin: 5px 0 0 26px;
+}
+
+.conversation-list-item {
+  overflow: hidden;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: 7px;
+  color: #777d8e;
+  background: transparent;
+  cursor: pointer;
+  font-size: 10px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conversation-list-item:hover,
+.conversation-list-item-active {
+  color: #6253c7;
+  background: #f1efff;
+}
+
 .sidebar-divider {
   height: 1px;
   margin: 23px 4px 0;
   background: #eff0f4;
+}
+
+.conversation-error {
+  margin: 16px auto;
+  padding: 10px 14px;
+  border: 1px solid #f1d4d1;
+  border-radius: 9px;
+  color: #9b4540;
+  background: #fff7f6;
+  font-size: 12px;
 }
 
 .sidebar-section-label.flow-label {

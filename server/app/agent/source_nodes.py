@@ -34,6 +34,7 @@ def llm_knowledge_node(state: AgentState):
         query,
         state.get("provider", "gemini"),
         state.get("model"),
+        state.get("conversation_history", []),
     )
 
     # 3. Return result to LangGraph state

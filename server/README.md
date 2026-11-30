@@ -26,13 +26,30 @@ Interactive API documentation is available at `http://127.0.0.1:8000/docs`.
 ## Endpoints
 
 - `GET /health` — reports API liveness and available provider/model choices.
+- `POST /api/conversations` — creates an in-memory conversation UUID.
 - `POST /api/chat` — runs a question through the agent.
+
+Each chat request includes the `conversation_id` returned when a conversation
+is created. LangGraph uses this ID as its `thread_id`, with an in-memory
+checkpointer; conversation state is not stored in a database and is cleared
+when the server process restarts.
+
+`POST /api/chat` uses `conversation_id` and `conversation_history` as its
+conversation state. Put the current user message last; the API derives the
+query from that message. After receiving the answer, append it as an assistant
+message before sending the next turn. `provider` and `model` remain optional
+AI selection fields.
 
 Example request:
 
 ```json
 {
-  "query": "How do I add a student?",
+  "conversation_id": "f1a8b86c-f129-4f3e-b9e0-625f1157e94f",
+  "conversation_history": [
+    {"role": "user", "content": "I need help with student registration."},
+    {"role": "assistant", "content": "I can help with that."},
+    {"role": "user", "content": "How do I add a student?"}
+  ],
   "provider": "gemini",
   "model": "gemini-3.5-flash-lite"
 }

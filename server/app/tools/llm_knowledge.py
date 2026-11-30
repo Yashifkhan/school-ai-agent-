@@ -33,15 +33,20 @@ def answer_general_question(
     query: str,
     provider: str = "gemini",
     model: str | None = None,
+    conversation_history: list[dict[str, str]] | None = None,
 ) -> str:
 
     if not query or not query.strip():
         raise ValueError("User query cannot be empty.")
 
-    messages = [
-        ("system", SYSTEM_PROMPT),
-        ("human", query)
-    ]
+    messages = [("system", SYSTEM_PROMPT)]
+    messages.extend(
+        (message["role"], message["content"])
+        for message in conversation_history or []
+        if message.get("role") in {"user", "assistant"}
+        and message.get("content")
+    )
+    messages.append(("human", query))
 
     llm = get_chat_model(provider, model)
     started_at = time.perf_counter()

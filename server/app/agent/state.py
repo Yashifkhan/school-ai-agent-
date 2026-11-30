@@ -47,3 +47,4 @@ class AgentState(TypedDict):
     provider: NotRequired[str]
     model: NotRequired[str]
     final_answer: NotRequired[str]
+    conversation_history: NotRequired[list[dict[str, str]]]

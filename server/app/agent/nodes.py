@@ -39,12 +39,17 @@ def classify_query(
     query: str,
     provider: str = "gemini",
     model: str | None = None,
+    conversation_history: list[dict[str, str]] | None = None,
 ) -> QueryClassification:
 
-    messages = [
-        ("system", CLASSIFIER_PROMPT),
-        ("human", f"Classify this user query:\n{query}")
-    ]
+    messages = [("system", CLASSIFIER_PROMPT)]
+    messages.extend(
+        (message["role"], message["content"])
+        for message in conversation_history or []
+        if message.get("role") in {"user", "assistant"}
+        and message.get("content")
+    )
+    messages.append(("human", f"Classify this user query:\n{query}"))
 
     llm = get_chat_model(provider, model)
     method = "json_schema" if provider == "gemini" else "json_mode"
@@ -74,6 +79,7 @@ def classify_query_node(state: AgentState):
         query,
         state.get("provider", "gemini"),
         state.get("model"),
+        state.get("conversation_history", []),
     )
 
     return {

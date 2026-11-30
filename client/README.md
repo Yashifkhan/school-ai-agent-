@@ -28,6 +28,10 @@ variables; they are embedded in client-side assets.
 
 ## Chat behavior
 
-The chat sends `{ "query": "..." }` to `POST /api/chat` and expects
-`{ "answer": "..." }`. It validates empty input, reports API errors, supports
-retry, and does not send tenant or branch identifiers from the browser.
+The client creates conversations through `POST /api/conversations` and keeps
+each history as `{ conversation_id, conversation_history }`, where history
+entries contain only `role` and `content`. It sends that state to
+`POST /api/chat`, with the current user message last. The server logs each
+received chat object at INFO level for local debugging. It validates empty
+input, reports API errors, supports retry, and does not send tenant or branch
+identifiers from the browser.

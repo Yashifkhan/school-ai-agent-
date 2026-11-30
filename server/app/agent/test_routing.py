@@ -1,6 +1,9 @@
 import asyncio
 import unittest
 from unittest.mock import Mock, patch
+from uuid import uuid4
+
+from langgraph.types import Overwrite
 
 from app.agent.graph import agent_graph
 from app.agent.routing import route_after_classification
@@ -23,6 +26,45 @@ def make_classification(
 
 
 class RoutingTests(unittest.TestCase):
+    def test_graph_checkpoints_are_isolated_and_source_results_reset(self):
+        async def run_conversations():
+            classification = make_classification([])
+            first_id = str(uuid4())
+            second_id = str(uuid4())
+            first_config = {"configurable": {"thread_id": first_id}}
+            second_config = {"configurable": {"thread_id": second_id}}
+
+            with patch(
+                "app.agent.nodes.classify_query",
+                return_value=classification,
+            ):
+                await agent_graph.ainvoke({
+                    "query": "First conversation",
+                    "source_results": Overwrite([]),
+                }, config=first_config)
+                await agent_graph.ainvoke({
+                    "query": "Second conversation",
+                    "source_results": Overwrite([]),
+                }, config=second_config)
+                await agent_graph.ainvoke({
+                    "query": "First conversation follow-up",
+                    "source_results": Overwrite([]),
+                }, config=first_config)
+
+            first_state = await agent_graph.aget_state(first_config)
+            second_state = await agent_graph.aget_state(second_config)
+            self.assertEqual(
+                first_state.values["query"],
+                "First conversation follow-up",
+            )
+            self.assertEqual(
+                second_state.values["query"],
+                "Second conversation",
+            )
+            self.assertEqual(len(first_state.values["source_results"]), 1)
+
+        asyncio.run(run_conversations())
+
     def test_empty_sources_without_clarification_routes_safely(self):
         state = {
             "classification": make_classification([]),
@@ -66,14 +108,22 @@ class RoutingTests(unittest.TestCase):
             result = asyncio.run(agent_graph.ainvoke({
                 "query": "Hi",
                 "source_results": [],
+                "conversation_history": [
+                    {"role": "user", "content": "Hello"},
+                    {"role": "assistant", "content": "Hi there"},
+                ],
                 "provider": "groq",
                 "model": "openai/gpt-oss-20b",
-            }))
+            }, config={"configurable": {"thread_id": str(uuid4())}}))
 
         classify.assert_called_once_with(
             "Hi",
             "groq",
             "openai/gpt-oss-20b",
+            [
+                {"role": "user", "content": "Hello"},
+                {"role": "assistant", "content": "Hi there"},
+            ],
         )
         self.assertEqual(
             result["final_answer"],
@@ -87,21 +137,32 @@ class RoutingTests(unittest.TestCase):
 
     def test_chat_endpoint_returns_answer_instead_of_503(self):
         classification = make_classification([])
+        history = [
+            {"role": "user", "content": "Earlier question"},
+            {"role": "assistant", "content": "Earlier answer"},
+        ]
 
-        with (
-            patch(
-                "app.main.resolve_ai_selection",
-                return_value=("groq", "openai/gpt-oss-20b"),
-            ),
-            patch("app.agent.nodes.classify_query", return_value=classification),
-        ):
-            response = asyncio.run(chat(ChatRequest(
-                query="Hi",
-                provider="groq",
-                model="openai/gpt-oss-20b",
-            )))
+        with self.assertLogs("app.main", level="INFO") as logs:
+            with (
+                patch(
+                    "app.main.resolve_ai_selection",
+                    return_value=("groq", "openai/gpt-oss-20b"),
+                ),
+                patch("app.agent.nodes.classify_query", return_value=classification),
+            ):
+                response = asyncio.run(chat(ChatRequest(
+                    conversation_id=uuid4(),
+                    conversation_history=[
+                        *history,
+                        {"role": "user", "content": "Hi"},
+                    ],
+                    provider="groq",
+                    model="openai/gpt-oss-20b",
+                )))
 
         self.assertIn("rephrase your question", response.answer)
+        self.assertIn("Chats object:", logs.output[0])
+        self.assertIn("Earlier question", logs.output[0])
 
 
 if __name__ == "__main__":

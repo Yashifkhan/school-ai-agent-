@@ -3,6 +3,7 @@ import './App.css'
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
 const CHAT_ENDPOINT = `${API_BASE_URL}/api/chat`
+const CONVERSATIONS_ENDPOINT = `${API_BASE_URL}/api/conversations`
 const HEALTH_ENDPOINT = `${API_BASE_URL}/health`
 
 const prompts = [
@@ -31,6 +32,8 @@ const prompts = [
     query: 'What are some practical ways to improve parent engagement?',
   },
 ]
+
+const EMPTY_MESSAGES = []
 
 function Icon({ name, size = 18, className = '' }) {
   const sharedProps = {
@@ -67,6 +70,21 @@ function createMessageId() {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
 }
 
+async function createConversation() {
+  const response = await fetch(CONVERSATIONS_ENDPOINT, { method: 'POST' })
+  const result = await response.json().catch(() => ({}))
+  if (!response.ok || typeof result.conversation_id !== 'string') {
+    throw new Error(result.detail || 'Could not start a new conversation.')
+  }
+
+  return {
+    conversation_id: result.conversation_id,
+    conversation_history: [],
+    title: 'New conversation',
+    messages: [],
+  }
+}
+
 function getModelSelection(catalog, currentSelection = {}) {
   const providers = Array.isArray(catalog.providers) ? catalog.providers : []
   const provider = providers.find(
@@ -91,9 +109,12 @@ function getModelSelection(catalog, currentSelection = {}) {
 }
 
 function App() {
-  const [messages, setMessages] = useState([])
+  const [conversations, setConversations] = useState([])
+  const [activeConversationId, setActiveConversationId] = useState(null)
   const [draft, setDraft] = useState('')
   const [isSending, setIsSending] = useState(false)
+  const [isCreatingConversation, setIsCreatingConversation] = useState(false)
+  const [conversationError, setConversationError] = useState('')
   const [apiStatus, setApiStatus] = useState('checking')
   const [modelProviders, setModelProviders] = useState([])
   const [modelSelection, setModelSelection] = useState({ provider: 'gemini', model: '' })
@@ -103,6 +124,12 @@ function App() {
   const chatAreaRef = useRef(null)
   const shouldAutoScrollRef = useRef(true)
   const activeRequestRef = useRef(null)
+  const initialConversationPromiseRef = useRef(null)
+
+  const activeConversation = conversations.find(
+    (conversation) => conversation.conversation_id === activeConversationId,
+  )
+  const messages = activeConversation?.messages ?? EMPTY_MESSAGES
 
   const checkApi = useCallback(async () => {
     const response = await fetch(HEALTH_ENDPOINT, {
@@ -120,6 +147,24 @@ function App() {
 
   useEffect(() => {
     let active = true
+    if (!initialConversationPromiseRef.current) {
+      initialConversationPromiseRef.current = createConversation()
+    }
+    initialConversationPromiseRef.current
+      .then((conversation) => {
+        if (!active) return
+        setConversations((current) => (
+          current.some((item) => item.conversation_id === conversation.conversation_id)
+            ? current
+            : [...current, conversation]
+        ))
+        setActiveConversationId((current) => current ?? conversation.conversation_id)
+      })
+      .catch((error) => {
+        if (!active) return
+        setConversationError(error.message)
+      })
+
     checkApi()
       .then((catalog) => {
         if (!active) return
@@ -171,11 +216,24 @@ function App() {
     ),
   )
 
-  const runAgent = useCallback(async (query, assistantId, selection) => {
+  const updateConversationMessages = useCallback((conversationId, update) => {
+    setConversations((current) => current.map((conversation) => (
+      conversation.conversation_id === conversationId
+        ? { ...conversation, messages: update(conversation.messages) }
+        : conversation
+    )))
+  }, [])
+
+  const runAgent = useCallback(async (
+    conversationId,
+    assistantId,
+    selection,
+    conversationHistory,
+  ) => {
     const controller = new AbortController()
     activeRequestRef.current = controller
     setIsSending(true)
-    setMessages((current) => current.map((message) => (
+    updateConversationMessages(conversationId, (current) => current.map((message) => (
       message.id === assistantId
         ? { ...message, content: '', status: 'loading' }
         : message
@@ -188,7 +246,8 @@ function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          query,
+          conversation_id: conversationId,
+          conversation_history: conversationHistory,
           provider: selection.provider,
           model: selection.model,
         }),
@@ -202,10 +261,21 @@ function App() {
         throw new Error('The assistant returned an empty response. Please try again.')
       }
 
-      setMessages((current) => current.map((message) => (
-        message.id === assistantId
-          ? { ...message, content: result.answer, status: 'complete' }
-          : message
+      setConversations((current) => current.map((conversation) => (
+        conversation.conversation_id === conversationId
+          ? {
+            ...conversation,
+            conversation_history: [
+              ...conversation.conversation_history,
+              { role: 'assistant', content: result.answer },
+            ],
+            messages: conversation.messages.map((message) => (
+              message.id === assistantId
+                ? { ...message, content: result.answer, status: 'complete' }
+                : message
+            )),
+          }
+          : conversation
       )))
     } catch (error) {
       const content = controller.signal.aborted
@@ -214,7 +284,7 @@ function App() {
           ? 'Could not connect to the AI service. Check that the backend is running, then try again.'
           : error.message || 'Something went wrong. Please try again.'
 
-      setMessages((current) => current.map((message) => (
+      updateConversationMessages(conversationId, (current) => current.map((message) => (
         message.id === assistantId
           ? { ...message, content, status: 'error' }
           : message
@@ -226,48 +296,94 @@ function App() {
         setIsSending(false)
       }
     }
-  }, [])
+  }, [updateConversationMessages])
 
   const sendMessage = useCallback((value = draft) => {
     const query = value.trim()
-    if (!query || isSending || !selectionReady) return
+    if (!query || isSending || !selectionReady || !activeConversationId) return
 
     const assistantId = createMessageId()
+    const userId = createMessageId()
     const selectedAI = { ...modelSelection }
+    const conversationHistory = [
+      ...(activeConversation?.conversation_history ?? []),
+      { role: 'user', content: query },
+    ]
     shouldAutoScrollRef.current = true
-    setMessages((current) => [
-      ...current,
-      {
-        id: createMessageId(),
-        role: 'user',
-        content: query,
-        provider: selectedAI.provider,
-        model: selectedAI.model,
-      },
-      {
-        id: assistantId,
-        role: 'assistant',
-        content: '',
-        status: 'loading',
-        query,
-        provider: selectedAI.provider,
-        model: selectedAI.model,
-      },
-    ])
+    setConversations((current) => current.map((conversation) => (
+      conversation.conversation_id === activeConversationId
+        ? {
+          ...conversation,
+          title: conversation.messages.length === 0 ? query : conversation.title,
+          conversation_history: conversationHistory,
+          messages: [
+            ...conversation.messages,
+            {
+              id: userId,
+              role: 'user',
+              content: query,
+              provider: selectedAI.provider,
+              model: selectedAI.model,
+            },
+            {
+              id: assistantId,
+              role: 'assistant',
+              content: '',
+              status: 'loading',
+              query,
+              provider: selectedAI.provider,
+              model: selectedAI.model,
+            },
+          ],
+        }
+        : conversation
+    )))
     setDraft('')
     setSidebarOpen(false)
-    runAgent(query, assistantId, selectedAI)
-  }, [draft, isSending, modelSelection, runAgent, selectionReady])
+    runAgent(
+      activeConversationId,
+      assistantId,
+      selectedAI,
+      conversationHistory,
+    )
+  }, [
+    activeConversation,
+    activeConversationId,
+    draft,
+    isSending,
+    modelSelection,
+    runAgent,
+    selectionReady,
+  ])
 
-  const startNewChat = () => {
-    activeRequestRef.current?.abort()
-    activeRequestRef.current = null
-    setIsSending(false)
-    setMessages([])
-    shouldAutoScrollRef.current = true
+  const startNewChat = async () => {
+    if (isCreatingConversation) return
+    setIsCreatingConversation(true)
+    setConversationError('')
+    try {
+      const conversation = await createConversation()
+      console.info('[chat] Started new chat', {
+        conversationId: conversation.conversation_id,
+      })
+      setConversations((current) => [conversation, ...current])
+      setActiveConversationId(conversation.conversation_id)
+      shouldAutoScrollRef.current = true
+      setDraft('')
+      setSidebarOpen(false)
+      textareaRef.current?.focus()
+    } catch (error) {
+      setConversationError(error.message)
+    } finally {
+      setIsCreatingConversation(false)
+    }
+  }
+
+  const selectConversation = (conversationId) => {
+    setActiveConversationId(conversationId)
     setDraft('')
+    setConversationError('')
+    shouldAutoScrollRef.current = true
     setSidebarOpen(false)
-    textareaRef.current?.focus()
   }
 
   const handleChatAreaScroll = () => {
@@ -372,10 +488,30 @@ function App() {
             <Icon name="sparkles" size={17} />
             <span>AI assistant</span>
           </div>
-          <button className="nav-item nav-new-chat" onClick={startNewChat}>
+          <button
+            className="nav-item nav-new-chat"
+            onClick={startNewChat}
+            disabled={isCreatingConversation}
+          >
             <Icon name="plus" size={17} />
             <span>New conversation</span>
           </button>
+          <div className="conversation-list" aria-label="Conversations">
+            {conversations.map((conversation) => (
+              <button
+                className={`conversation-list-item ${
+                  conversation.conversation_id === activeConversationId
+                    ? 'conversation-list-item-active'
+                    : ''
+                }`}
+                key={conversation.conversation_id}
+                onClick={() => selectConversation(conversation.conversation_id)}
+                title={conversation.title}
+              >
+                <span>{conversation.title}</span>
+              </button>
+            ))}
+          </div>
 
           <div className="sidebar-divider" />
           <div className="sidebar-section-label flow-label">AGENT FLOW</div>
@@ -439,6 +575,7 @@ function App() {
             <button
               className="new-chat-button"
               onClick={startNewChat}
+              disabled={isCreatingConversation}
               aria-label="Start a new chat"
             >
               <Icon name="plus" size={16} />
@@ -452,6 +589,9 @@ function App() {
           className={`chat-area ${messages.length ? 'chat-area-active' : ''}`}
           onScroll={handleChatAreaScroll}
         >
+          {conversationError && (
+            <div className="conversation-error" role="alert">{conversationError}</div>
+          )}
           {messages.length === 0 ? (
             <div className="welcome-screen">
               <div className="welcome-orb" aria-hidden="true">
@@ -478,7 +618,7 @@ function App() {
                     className="suggestion-card"
                     key={prompt.title}
                     onClick={() => sendMessage(prompt.query)}
-                    disabled={isSending || !selectionReady}
+                    disabled={isSending || !selectionReady || !activeConversationId}
                     style={{ '--card-index': index }}
                   >
                     <span className="suggestion-icon"><Icon name={prompt.icon} size={17} /></span>
@@ -526,11 +666,16 @@ function App() {
                     {message.status === 'error' && (
                       <button
                         className="retry-button"
-                        disabled={isSending}
-                        onClick={() => runAgent(message.query, message.id, {
-                          provider: message.provider ?? modelSelection.provider,
-                          model: message.model ?? modelSelection.model,
-                        })}
+                        disabled={isSending || !activeConversationId}
+                        onClick={() => runAgent(
+                          activeConversationId,
+                          message.id,
+                          {
+                            provider: message.provider ?? modelSelection.provider,
+                            model: message.model ?? modelSelection.model,
+                          },
+                          activeConversation?.conversation_history ?? [],
+                        )}
                       >
                         <Icon name="retry" size={14} />
                         Try again
@@ -611,7 +756,7 @@ function App() {
                 <button
                   type="submit"
                   className={`send-button ${draft.trim() && !isSending && selectionReady ? 'send-ready' : ''}`}
-                  disabled={!draft.trim() || isSending || !selectionReady}
+                  disabled={!draft.trim() || isSending || !selectionReady || !activeConversationId}
                   aria-label="Send message"
                 >
                   {isSending ? <span className="button-spinner" /> : <Icon name="send" size={17} />}

@@ -95,8 +95,17 @@ def response_node(state: AgentState) -> dict:
         ensure_ascii=False,
         default=str
     )
+    conversation_context = "\n".join(
+        f"{message['role'].upper()}: {message['content']}"
+        for message in state.get("conversation_history", [])
+        if message.get("role") in {"user", "assistant"}
+        and message.get("content")
+    )
 
     user_prompt = f"""
+PRIOR CONVERSATION:
+{conversation_context or "(none)"}
+
 USER QUESTION:
 {query}
 
