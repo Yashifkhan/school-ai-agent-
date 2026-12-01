@@ -25,6 +25,7 @@ def get_students(db: Session = Depends(get_db)):
     logger.info(
         "Student controller: returning %d student records.",
         len(students),
+        print("student reched get function  after retrive db ",students)
     )
     return students
 

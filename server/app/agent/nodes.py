@@ -27,7 +27,8 @@ Select one or multiple sources when necessary. Always select at least one
 source unless clarification is genuinely required. Route greetings, thanks,
 and general conversational messages to llm_knowledge. Ask for clarification
 when required information is missing. Do not answer the user's question.
-Requests to list or show students must use school_db.
+Requests to list students or search student records by name, age, class, or
+email must use school_db.
 
 Return one JSON object with these fields: intent (string), sources (array of
 "llm_knowledge", "vector_db", "web_search", or "school_db"),
@@ -57,7 +58,7 @@ def is_student_roster_query(query: str) -> bool:
 
 def extract_student_search_name(query: str) -> str | None:
     if not re.search(
-        r"\b(?:info(?:rmation)?|details?|record|profile|data)\b",
+        r"\b(?:info(?:rmation)?|details?|record|profile|data|named)\b",
         query,
         re.IGNORECASE,
     ):
@@ -108,6 +109,77 @@ def extract_student_search_name(query: str) -> str | None:
     return candidate
 
 
+def extract_student_search_filters(
+    query: str,
+) -> dict[str, str | int] | None:
+    filters: dict[str, str | int] = {}
+    student_name = extract_student_search_name(query)
+    if student_name:
+        name_parts = student_name.split()
+        filters["first_name"] = name_parts[0]
+        if len(name_parts) > 1:
+            filters["last_name"] = " ".join(name_parts[1:])
+
+    has_student_reference = bool(
+        re.search(r"\b(?:students?|pupils?)\b", query, re.IGNORECASE)
+    )
+    if has_student_reference:
+        first_name_match = re.search(
+            r"\bfirst\s+name\s*(?:(?:is|of)\s*)?[:=]?\s*"
+            r"([A-Za-z][A-Za-z'-]*)",
+            query,
+            re.IGNORECASE,
+        )
+        if first_name_match:
+            filters["first_name"] = first_name_match.group(1)
+
+        last_name_match = re.search(
+            r"\blast\s+name\s*(?:(?:is|of)\s*)?[:=]?\s*"
+            r"([A-Za-z][A-Za-z'-]*)",
+            query,
+            re.IGNORECASE,
+        )
+        if last_name_match:
+            filters["last_name"] = last_name_match.group(1)
+
+        class_match = re.search(
+            r"\b(?:class|grade|standard)\s*"
+            r"(?:(?:number|no\.?|is)\s*)?"
+            r"[:=]?\s*([0-9]+(?:st|nd|rd|th)?(?:\s+[A-Za-z])?)\b",
+            query,
+            re.IGNORECASE,
+        )
+        if not class_match:
+            class_match = re.search(
+                r"\b([0-9]+(?:st|nd|rd|th)?)\s+"
+                r"(?:class|grade|standard)\b",
+                query,
+                re.IGNORECASE,
+            )
+        if class_match:
+            filters["class_name"] = class_match.group(1).strip()
+
+        age_match = re.search(
+            r"\bage\s*(?:(?:is|of)\s*)?[:=]?\s*(\d{1,3})\b",
+            query,
+            re.IGNORECASE,
+        )
+        if age_match:
+            filters["age"] = int(age_match.group(1))
+
+        email_match = re.search(
+            r"\bemail(?:\s+address)?\s*(?:(?:is|of)\s*)?[:=]?\s*"
+            r"([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|"
+            r"[A-Za-z0-9.-]+\.[A-Za-z]{2,})",
+            query,
+            re.IGNORECASE,
+        )
+        if email_match:
+            filters["email"] = email_match.group(1).rstrip(".,;")
+
+    return filters or None
+
+
 # 1. Classifier
 def classify_query(
     query: str,
@@ -149,6 +221,36 @@ def classify_query_node(state: AgentState):
 
     query = state["query"]
 
+    search_filters = extract_student_search_filters(query)
+    if search_filters:
+        is_profile_query = (
+            set(search_filters).issubset({"first_name", "last_name"})
+            and bool(
+                re.search(
+                    r"\b(?:info(?:rmation)?|details?|record|profile|data)\b",
+                    query,
+                    re.IGNORECASE,
+                )
+            )
+        )
+        intent = "student_profile" if is_profile_query else "student_search"
+        logger.info(
+            "Agent trace [%s]: classified intent=%s sources=school_db "
+            "without an LLM classifier call.",
+            state.get("conversation_id", "unknown"),
+            intent,
+        )
+        return {
+            "classification": QueryClassification(
+                intent=intent,
+                sources=["school_db"],
+                needs_clarification=False,
+                clarification_question=None,
+                reason="The user requested student records matching filters.",
+            ),
+            "student_search_filters": search_filters,
+        }
+
     if is_student_roster_query(query):
         logger.info(
             "Agent trace [%s]: classified intent=list_students sources=school_db "
@@ -163,24 +265,6 @@ def classify_query_node(state: AgentState):
                 clarification_question=None,
                 reason="The user requested a student roster.",
             )
-        }
-
-    student_name = extract_student_search_name(query)
-    if student_name:
-        logger.info(
-            "Agent trace [%s]: classified intent=student_profile "
-            "sources=school_db without an LLM classifier call.",
-            state.get("conversation_id", "unknown"),
-        )
-        return {
-            "classification": QueryClassification(
-                intent="student_profile",
-                sources=["school_db"],
-                needs_clarification=False,
-                clarification_question=None,
-                reason="The user requested information for a named student.",
-            ),
-            "student_search_name": student_name,
         }
 
     classification = classify_query(

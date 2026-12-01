@@ -26,7 +26,41 @@ class StudentRosterTests(unittest.TestCase):
         })
 
         self.assertEqual(result["classification"].intent, "student_profile")
-        self.assertEqual(result["student_search_name"], "Aarav sharma")
+        self.assertEqual(
+            result["student_search_filters"],
+            {"first_name": "Aarav", "last_name": "sharma"},
+        )
+
+    def test_student_class_search_is_routed_with_class_filter(self):
+        result = classify_query_node({
+            "query": "Show all students in class 10th",
+        })
+
+        self.assertEqual(result["classification"].intent, "student_search")
+        self.assertEqual(
+            result["student_search_filters"],
+            {"class_name": "10th"},
+        )
+
+    def test_student_search_extracts_supported_service_filters(self):
+        result = classify_query_node({
+            "query": (
+                "Find students with first name Aarav, last name Sharma, "
+                "age 15, class 10th, email aarav@example.com"
+            ),
+        })
+
+        self.assertEqual(result["classification"].intent, "student_search")
+        self.assertEqual(
+            result["student_search_filters"],
+            {
+                "first_name": "Aarav",
+                "last_name": "Sharma",
+                "class_name": "10th",
+                "age": 15,
+                "email": "aarav@example.com",
+            },
+        )
 
     def test_student_controller_is_registered_on_served_app(self):
         included_router = next(
@@ -78,7 +112,7 @@ class StudentRosterTests(unittest.TestCase):
                 return_value=db,
             ) as session_factory,
             patch(
-                "app.agent.source_nodes.fetch_all_students",
+                "app.agent.source_nodes.get_all_students",
                 return_value=students,
             ) as fetch_students,
         ):
@@ -89,10 +123,12 @@ class StudentRosterTests(unittest.TestCase):
         db.close.assert_called_once_with()
         self.assertEqual(result["classification"].intent, "list_students")
         self.assertTrue(result["final_answer"].startswith("Students (2):"))
-        self.assertIn("Aarav Sharma", result["final_answer"])
-        self.assertIn("Class 5", result["final_answer"])
-        self.assertNotIn("not-for-roster@example.test", result["final_answer"])
-        self.assertNotIn("student_id", result["final_answer"])
+        self.assertIn("Student ID: 1", result["final_answer"])
+        self.assertIn("First name: Aarav", result["final_answer"])
+        self.assertIn("Last name: Sharma", result["final_answer"])
+        self.assertIn("Age: 12", result["final_answer"])
+        self.assertIn("Class: 5", result["final_answer"])
+        self.assertIn("Email: not-for-roster@example.test", result["final_answer"])
 
     def test_graph_returns_named_student_info_from_search_service(self):
         db = Mock()
@@ -130,7 +166,8 @@ class StudentRosterTests(unittest.TestCase):
 
         search_students.assert_called_once_with(
             db,
-            name=["Aarav sharma"],
+            first_name="Aarav",
+            last_name="sharma",
             trace_id="student-profile-test",
         )
         db.close.assert_called_once_with()
@@ -140,6 +177,50 @@ class StudentRosterTests(unittest.TestCase):
         self.assertIn("Age: 12", result["final_answer"])
         self.assertIn("Class: 7", result["final_answer"])
         self.assertIn("Email: aarav@example.test", result["final_answer"])
+
+    def test_graph_searches_students_by_class_using_service(self):
+        db = Mock()
+        student = SimpleNamespace(
+            student_id=10,
+            first_name="Anaya",
+            last_name="Verma",
+            age=15,
+            class_name="10th",
+            email="anaya@example.test",
+            created_at=None,
+        )
+
+        async def run_graph():
+            return await agent_graph.ainvoke(
+                {
+                    "query": "Show all students in class 10th",
+                    "conversation_id": "student-class-search-test",
+                    "source_results": [],
+                },
+                config={"configurable": {"thread_id": str(uuid4())}},
+            )
+
+        with (
+            patch(
+                "app.agent.source_nodes.database_connection.SessionLocal",
+                return_value=db,
+            ),
+            patch(
+                "app.agent.source_nodes.search_student_records",
+                return_value=[student],
+            ) as search_students,
+        ):
+            result = asyncio.run(run_graph())
+
+        search_students.assert_called_once_with(
+            db,
+            class_name="10th",
+            trace_id="student-class-search-test",
+        )
+        db.close.assert_called_once_with()
+        self.assertEqual(result["classification"].intent, "student_search")
+        self.assertIn("Class: 10th", result["final_answer"])
+        self.assertIn("Anaya", result["final_answer"])
 
     def test_non_roster_database_operations_report_unsupported(self):
         from app.agent.source_nodes import school_db_node
@@ -194,7 +275,7 @@ class StudentRosterTests(unittest.TestCase):
                 return_value=db,
             ),
             patch(
-                "app.agent.source_nodes.fetch_all_students",
+                "app.agent.source_nodes.get_all_students",
                 side_effect=RuntimeError("query failed"),
             ),
             self.assertLogs("app.agent.source_nodes", level="ERROR") as logs,

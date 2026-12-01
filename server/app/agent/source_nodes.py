@@ -9,7 +9,7 @@ import time
 from app.tools.vector_search import search_school_documents
 
 from app.database import connection as database_connection
-from app.services.student_service import get_all_students as fetch_all_students
+from app.services.student_service import get_all_students
 from app.services.student_service import search_students as search_student_records
 
 logger = logging.getLogger(__name__)
@@ -146,6 +146,7 @@ def school_db_node(state: AgentState):
     if not classification or classification.intent not in {
         "list_students",
         "student_profile",
+        "student_search",
     }:
         logger.warning(
             "Agent trace [%s]: this query is not supported by the "
@@ -163,18 +164,19 @@ def school_db_node(state: AgentState):
             }]
         }
 
-    action = (
-        "student_list"
-        if classification.intent == "list_students"
-        else "student_profile"
-    )
-    student_name = state.get("student_search_name")
-    if action == "student_profile" and not student_name:
+    action_by_intent = {
+        "list_students": "student_list",
+        "student_profile": "student_profile",
+        "student_search": "student_search",
+    }
+    action = action_by_intent[classification.intent]
+    search_filters = state.get("student_search_filters")
+    if action in {"student_profile", "student_search"} and not search_filters:
         return {
             "source_results": [{
                 "source": "school_db",
                 "status": "error",
-                "message": "A student name is required for this lookup.",
+                "message": "At least one student search filter is required.",
             }]
         }
 
@@ -202,16 +204,18 @@ def school_db_node(state: AgentState):
         )
         db = session_factory()
         if action == "student_list":
-            students = fetch_all_students(db, trace_id=trace_id)
+            students = get_all_students(db, trace_id=trace_id)
         else:
             students = search_student_records(
                 db,
-                name=[student_name],
+                **search_filters,
                 trace_id=trace_id,
             )
         data = [
             {
                 "student_id": student.student_id,
+                "first_name": student.first_name,
+                "last_name": student.last_name,
                 "full_name": " ".join(
                     part
                     for part in (student.first_name, student.last_name)
@@ -244,7 +248,7 @@ def school_db_node(state: AgentState):
         }
     except Exception:
         logger.exception(
-            "Agent trace [%s]: student roster database retrieval failed.",
+            "Agent trace [%s]: student database retrieval failed.",
             trace_id,
         )
         return {

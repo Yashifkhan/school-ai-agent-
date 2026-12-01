@@ -106,16 +106,26 @@ def response_node(state: AgentState) -> dict:
             if result.get("status") == "no_results":
                 return {"final_answer": "No students were found."}
 
-            roster_lines = [
-                f"- {student['full_name']}"
-                + (
-                    f" (Class {student['class_name']})"
-                    if student.get("class_name")
-                    else ""
+            roster_lines = []
+            for student in result.get("data", []):
+                if not isinstance(student, dict):
+                    continue
+                fields = [
+                    ("Student ID", student.get("student_id")),
+                    ("First name", student.get("first_name")),
+                    ("Last name", student.get("last_name")),
+                    ("Age", student.get("age")),
+                    ("Class", student.get("class_name")),
+                    ("Email", student.get("email")),
+                    ("Created", student.get("created_at")),
+                ]
+                roster_lines.append(
+                    "\n".join(
+                        f"- {label}: {value}"
+                        for label, value in fields
+                        if value is not None
+                    )
                 )
-                for student in result.get("data", [])
-                if isinstance(student, dict) and student.get("full_name")
-            ]
             if roster_lines:
                 logger.info(
                     "Agent trace [%s]: formatting %d student records.",
@@ -125,7 +135,7 @@ def response_node(state: AgentState) -> dict:
                 return {
                     "final_answer": (
                         f"Students ({len(roster_lines)}):\n"
-                        + "\n".join(roster_lines)
+                        + "\n\n".join(roster_lines)
                     )
                 }
 
@@ -133,11 +143,11 @@ def response_node(state: AgentState) -> dict:
 
         if (
             result.get("source") == "school_db"
-            and result.get("action") == "student_profile"
+            and result.get("action") in {"student_profile", "student_search"}
         ):
             students = result.get("data", [])
             if not students:
-                return {"final_answer": "No matching student was found."}
+                return {"final_answer": "No matching students were found."}
 
             profiles = []
             for student in students:
@@ -164,7 +174,7 @@ def response_node(state: AgentState) -> dict:
             )
             return {
                 "final_answer": (
-                    f"Student records ({len(profiles)}):\n"
+                    f"Matching student records ({len(profiles)}):\n"
                     + "\n\n".join(profiles)
                 )
             }
