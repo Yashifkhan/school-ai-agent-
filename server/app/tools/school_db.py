@@ -2,7 +2,6 @@
 from app.tools.school_data import get_collection
 
 
-
 def search_students(
     search_query: str,
     tenant_id: str,

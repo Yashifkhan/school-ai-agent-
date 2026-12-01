@@ -40,6 +40,13 @@ def response_node(state: AgentState) -> dict:
 
     query = state.get("query", "")
     source_results = state.get("source_results", [])
+    trace_id = state.get("conversation_id", "unknown")
+
+    logger.info(
+        "Agent trace [%s]: response node received %d source results.",
+        trace_id,
+        len(source_results),
+    )
 
     if not query.strip():
         return {
@@ -60,16 +67,108 @@ def response_node(state: AgentState) -> dict:
     ]
 
     if errors:
+        first_error = errors[0]
+        logger.error(
+            "Agent trace [%s]: source errors=%s",
+            trace_id,
+            [
+                {
+                    "source": result.get("source"),
+                    "message": result.get("message"),
+                }
+                for result in errors
+            ],
+        )
+        if first_error.get("source") == "school_db":
+            detail = first_error.get("message", "Database retrieval failed.")
+            return {
+                "final_answer": (
+                    f"I couldn't retrieve the student records: {detail} "
+                    "Check the backend logs using the conversation ID "
+                    "for details."
+                )
+            }
         return {
             "final_answer": (
                 "I couldn't retrieve the required information because "
-                "one or more data sources encountered an error."
+                "one or more data sources encountered an error. "
+                "Check the backend logs using the conversation ID for details."
             )
         }
 
     if len(source_results) == 1:
         result = source_results[0]
         content = result.get("content")
+        if (
+            result.get("source") == "school_db"
+            and result.get("action") == "student_list"
+        ):
+            if result.get("status") == "no_results":
+                return {"final_answer": "No students were found."}
+
+            roster_lines = [
+                f"- {student['full_name']}"
+                + (
+                    f" (Class {student['class_name']})"
+                    if student.get("class_name")
+                    else ""
+                )
+                for student in result.get("data", [])
+                if isinstance(student, dict) and student.get("full_name")
+            ]
+            if roster_lines:
+                logger.info(
+                    "Agent trace [%s]: formatting %d student records.",
+                    trace_id,
+                    len(roster_lines),
+                )
+                return {
+                    "final_answer": (
+                        f"Students ({len(roster_lines)}):\n"
+                        + "\n".join(roster_lines)
+                    )
+                }
+
+            return {"final_answer": "No students were found."}
+
+        if (
+            result.get("source") == "school_db"
+            and result.get("action") == "student_profile"
+        ):
+            students = result.get("data", [])
+            if not students:
+                return {"final_answer": "No matching student was found."}
+
+            profiles = []
+            for student in students:
+                fields = [
+                    ("Student ID", student.get("student_id")),
+                    ("Name", student.get("full_name")),
+                    ("Age", student.get("age")),
+                    ("Class", student.get("class_name")),
+                    ("Email", student.get("email")),
+                    ("Created", student.get("created_at")),
+                ]
+                profiles.append(
+                    "\n".join(
+                        f"- {label}: {value}"
+                        for label, value in fields
+                        if value is not None
+                    )
+                )
+
+            logger.info(
+                "Agent trace [%s]: formatting %d student profiles.",
+                trace_id,
+                len(profiles),
+            )
+            return {
+                "final_answer": (
+                    f"Student records ({len(profiles)}):\n"
+                    + "\n\n".join(profiles)
+                )
+            }
+
         if (
             result.get("source") == "llm_knowledge"
             and result.get("status") == "completed"

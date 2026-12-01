@@ -1,10 +1,16 @@
+import logging
+
 from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.orm import Session
-from sqlalchemy import select, or_
 
 from app.database.dependencies import get_db
-from app.models.student import Student
+from app.services.student_service import (
+    get_all_students as fetch_all_students,
+    get_student_by_id as fetch_student_by_id,
+    search_students as search_students_service,
+)
 
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/api/v1/students",
@@ -12,75 +18,54 @@ router = APIRouter(
 )
 
 
-# 1. Get all students
 @router.get("/")
 def get_students(db: Session = Depends(get_db)):
+    logger.info("Student controller: GET / requested.")
+    students = fetch_all_students(db)
+    logger.info(
+        "Student controller: returning %d student records.",
+        len(students),
+    )
+    return students
 
-    return db.scalars(
-        select(Student)
-    ).all()
 
-
-# 2. Search students with multiple filters
 @router.get("/query")
-def search_students(
+def search_students_api(
     name: list[str] | None = Query(default=None),
     class_name: list[str] | None = Query(default=None),
     email: list[str] | None = Query(default=None),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-
-    conditions = []
-
-    # Multiple names: match first or last name
-    if name:
-        conditions.append(
-            or_(*[
-                or_(
-                    Student.first_name.ilike(f"%{value}%"),
-                    Student.last_name.ilike(f"%{value}%")
-                )
-                for value in name
-            ])
-        )
-
-    # Multiple classes
-    if class_name:
-        conditions.append(
-            or_(*[
-                Student.class_name.ilike(f"%{value}%")
-                for value in class_name
-            ])
-        )
-
-    # Multiple emails
-    if email:
-        conditions.append(
-            or_(*[
-                Student.email.ilike(f"%{value}%")
-                for value in email
-            ])
-        )
-
-    if not conditions:
+    if not name and not class_name and not email:
         raise HTTPException(
             status_code=400,
-            detail="Provide name, class_name or email"
+            detail="Provide name, class_name or email",
         )
 
-    statement = select(Student).where(*conditions)
+    logger.info(
+        "Student controller: search requested; name_filters=%d, "
+        "class_filters=%d, email_filters=%d",
+        len(name or []),
+        len(class_name or []),
+        len(email or []),
+    )
+    students = search_students_service(
+        db,
+        name=name,
+        class_name=class_name,
+        email=email,
+    )
+    logger.info(
+        "Student controller: search returned %d student records.",
+        len(students),
+    )
+    return students
 
-    return db.scalars(statement).all()
 
-
-# 3. Get student by ID
 @router.get("/{student_id}")
-def get_student(
-    student_id: int,
-    db: Session = Depends(get_db)
-):
-
-    student = db.get(Student, student_id)
+def get_student(student_id: int, db: Session = Depends(get_db)):
+    logger.info("Student controller: GET by id requested.")
+    student = fetch_student_by_id(db, student_id)
 
     if not student:
         raise HTTPException(

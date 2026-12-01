@@ -82,12 +82,16 @@ but disabled for chat until their dedicated workflows are implemented.
 Each model call uses a 20-second timeout and one retry. Backend logs report the
 classifier, generation, and total graph durations. A single-source
 general-knowledge answer is returned directly instead of being sent through a
-second generation call.
+second generation call. Chat, routing, database retrieval, and response logs
+share the conversation ID; database exceptions include tracebacks, while
+student records themselves are not written to logs.
 
-## Tenant data
+## Single-school student database test
 
-The chat request does not accept a tenant or branch identifier. The current
-project does not yet include authentication, so the API cannot safely establish
-which school's records a caller may access. School-database requests therefore
-fail closed until trusted tenant context is provided by a future authentication
-layer. The JSON seed data is for local development only.
+The agent calls `student_service.get_all_students` directly and reads every
+row from the connected `students` table without tenant or branch context.
+Configure `IS_DB_CONNECT=true` and a working PostgreSQL connection. The SQL
+`Student` model has no tenant or branch columns, so use only a database
+dedicated to one test school. Other school-data operations are not connected in
+this single-table test setup. Add tenant/branch authorization before using a
+shared or production database.

@@ -49,4 +49,10 @@ def route_after_classification(
         )
 
     # 5. Return selected nodes
+    logger.info(
+        "Agent trace [%s]: routing intent=%s to sources=%s",
+        state.get("conversation_id", "unknown"),
+        classification.intent,
+        sources,
+    )
     return sources

@@ -1,5 +1,6 @@
 import logging
 import time
+from contextlib import asynccontextmanager
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -9,52 +10,40 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from langgraph.types import Overwrite
 
+load_dotenv()
+
+from app.core.config import settings
 from app.services.ai_models import (
     AIProviderNotConfigured,
     InvalidAISelection,
     get_model_catalog,
     resolve_ai_selection,
 )
-
-
-# db config 
-from contextlib import asynccontextmanager
-from fastapi import FastAPI
 from app.database.connection import (
     connect_database,
     close_database
 )
-
-
 from app.routes.student import router as student_router
 
-load_dotenv()
 logging.basicConfig(level=logging.INFO)
 
 logger = logging.getLogger(__name__)
 
-app = FastAPI(
-    title="School SaaS AI Agent API",
-    description="API for the school management SaaS AI assistant.",
-    version="0.1.0",
-)
-
-app.include_router(student_router)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-
     connect_database()
-
-    yield
-
-    close_database()
+    try:
+        yield
+    finally:
+        close_database()
 
 
 app = FastAPI(
     title="School SaaS AI Agent",
     lifespan=lifespan
 )
+app.include_router(student_router)
 
 
 class ConversationMessage(BaseModel):
@@ -88,6 +77,11 @@ async def run_agent(
 ) -> str:
     from app.agent.graph import agent_graph
 
+    logger.info(
+        "Agent trace [%s]: starting; history_messages=%d",
+        conversation_id,
+        len(conversation_history),
+    )
     started_at = time.perf_counter()
     try:
         result = await agent_graph.ainvoke({
@@ -96,10 +90,28 @@ async def run_agent(
             "conversation_history": conversation_history,
             "provider": provider,
             "model": model,
+            "conversation_id": str(conversation_id),
         }, config={"configurable": {"thread_id": str(conversation_id)}})
+        classification = result.get("classification")
+        logger.info(
+            "Agent trace [%s]: completed; intent=%s, sources=%s",
+            conversation_id,
+            getattr(classification, "intent", None),
+            [
+                {
+                    "source": item.get("source"),
+                    "status": item.get("status"),
+                    "record_count": len(item.get("data", []))
+                    if isinstance(item.get("data"), list)
+                    else None,
+                }
+                for item in result.get("source_results", [])
+            ],
+        )
     finally:
         logger.info(
-            "Agent graph execution took %.2fs",
+            "Agent trace [%s]: graph finished in %.2fs",
+            conversation_id,
             time.perf_counter() - started_at,
         )
     answer = result.get("final_answer")
@@ -142,10 +154,9 @@ async def create_conversation() -> ConversationResponse:
 @app.post("/api/chat", response_model=ChatResponse, tags=["chat"])
 async def chat(request: ChatRequest) -> ChatResponse:
     logger.info(
-        "Chats object: %s",
-        request.model_dump_json(
-            include={"conversation_id", "conversation_history"},
-        ),
+        "Chat trace [%s]: request received; messages=%d",
+        request.conversation_id,
+        len(request.conversation_history),
     )
     if not request.conversation_history:
         raise HTTPException(
@@ -167,10 +178,22 @@ async def chat(request: ChatRequest) -> ChatResponse:
             detail="The current user message must contain 1-2000 characters.",
         )
 
+    logger.info(
+        "Chat trace [%s]: current message validated; chars=%d",
+        request.conversation_id,
+        len(query),
+    )
+
     try:
         provider, model = resolve_ai_selection(
             request.provider,
             request.model,
+        )
+        logger.info(
+            "Chat trace [%s]: selected provider=%s model=%s",
+            request.conversation_id,
+            provider,
+            model,
         )
     except InvalidAISelection as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -189,10 +212,18 @@ async def chat(request: ChatRequest) -> ChatResponse:
             ],
         )
     except Exception as error:
-        logger.exception("AI agent request failed.")
+        logger.exception(
+            "Chat trace [%s]: agent request failed.",
+            request.conversation_id,
+        )
         raise HTTPException(
             status_code=503,
             detail="The AI agent is temporarily unavailable.",
         ) from error
 
+    logger.info(
+        "Chat trace [%s]: response ready; chars=%d",
+        request.conversation_id,
+        len(answer),
+    )
     return ChatResponse(answer=answer)

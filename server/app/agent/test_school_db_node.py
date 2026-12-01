@@ -1,26 +1,26 @@
+import asyncio
 
+from app.agent.nodes import classify_query_node
 from app.agent.source_nodes import school_db_node
+from app.main import app
 
 
-test_queries = [
-    "Show me Aarav Sharma's attendance",
-    "Show me Aarav Sharma's fee details",
-    "Show me Aarav Sharma's payment history",
-    "Which bus is assigned to Aarav Sharma?",
-    "Find teacher Kavita Mehta",
-]
+async def main():
+    query = "Show me all students"
+    state = {
+        "query": query,
+        "source_results": [],
+        "conversation_id": "student-db-node-test",
+    }
+    state.update(classify_query_node(state))
 
-for query in test_queries:
+    async with app.router.lifespan_context(app):
+        result = school_db_node(state)
 
     print("\n========== SCHOOL DB NODE TEST ==========")
     print("Query:", query)
+    print("Result:", result)
 
-    result = school_db_node({
-        "query": query,
-        "tenant_id": "TENANT_001",
-        "branch_id": "BRANCH_001",
-        "source_results": []
-    })
 
-    for item in result["source_results"]:
-        print(item)
+if __name__ == "__main__":
+    asyncio.run(main())

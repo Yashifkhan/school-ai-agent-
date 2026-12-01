@@ -10,7 +10,6 @@ const HEALTH_ENDPOINT = `${API_BASE_URL}/health`
 
 const prompts = [
   {
-    // ksdjfhskfkhsd
     icon: 'book',
     title: 'Add a new student',
     description: 'Learn the student registration workflow',

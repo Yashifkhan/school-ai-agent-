@@ -6,21 +6,11 @@ import asyncio
 import logging
 import time
 
-from app.agent.state import AgentState
 from app.tools.vector_search import search_school_documents
 
-
-
-from app.tools.school_db import (
-    search_students,
-    search_employees,
-    get_student_attendance,
-    get_student_fees,
-    get_student_fee_payments,
-    get_student_transport_details,
-)
-
-from app.tools.school_data import get_collection
+from app.database import connection as database_connection
+from app.services.student_service import get_all_students as fetch_all_students
+from app.services.student_service import search_students as search_student_records
 
 logger = logging.getLogger(__name__)
 
@@ -149,213 +139,128 @@ async def web_search_node(state: AgentState):
 
 
 
-def find_record_in_query(
-    query: str,
-    collection_name: str,
-    tenant_id: str,
-    branch_id: str | None = None
-) -> dict | None:
-    """
-    Identify a student or employee from the user's query.
-    """
-
-    records = get_collection(collection_name)
-
-    query_lower = query.lower()
-
-    matches = []
-
-    for record in records:
-
-        if record.get("tenant_id") != tenant_id:
-            continue
-
-        if branch_id and record.get("branch_id") != branch_id:
-            continue
-
-        full_name = str(record.get("full_name", "")).lower()
-        first_name = str(record.get("first_name", "")).lower()
-        record_id = str(
-            record.get("student_id")
-            or record.get("employee_id")
-            or ""
-        ).lower()
-
-        if (
-            (full_name and full_name in query_lower)
-            or (first_name and first_name in query_lower)
-            or (record_id and record_id in query_lower)
-        ):
-            matches.append(record)
-
-    if len(matches) == 1:
-        return matches[0]
-
-    return None
-
-
 def school_db_node(state: AgentState):
+    trace_id = state.get("conversation_id", "unknown")
+    classification = state.get("classification")
 
-    query = state["query"]
-    tenant_id = state.get("tenant_id")
-    branch_id = state.get("branch_id")
-
-    # Tenant context must come from the backend.
-    if not tenant_id:
+    if not classification or classification.intent not in {
+        "list_students",
+        "student_profile",
+    }:
+        logger.warning(
+            "Agent trace [%s]: this query is not supported by the "
+            "single-table student database.",
+            trace_id,
+        )
         return {
             "source_results": [{
                 "source": "school_db",
                 "status": "error",
-                "message": "Missing authenticated tenant context."
+                "message": (
+                    "This query is not supported by the current student "
+                    "database integration."
+                ),
             }]
         }
 
-    try:
+    action = (
+        "student_list"
+        if classification.intent == "list_students"
+        else "student_profile"
+    )
+    student_name = state.get("student_search_name")
+    if action == "student_profile" and not student_name:
+        return {
+            "source_results": [{
+                "source": "school_db",
+                "status": "error",
+                "message": "A student name is required for this lookup.",
+            }]
+        }
 
-        query_lower = query.lower()
-
-        # Identify requested database operation
-        if any(word in query_lower for word in [
-            "payment", "payments", "receipt", "transaction"
-        ]):
-            action = "fee_payments"
-
-        elif any(word in query_lower for word in [
-            "attendance", "absent", "present", "late"
-        ]):
-            action = "attendance"
-
-        elif any(word in query_lower for word in [
-            "transport", "bus", "driver", "route"
-        ]):
-            action = "transport"
-
-        elif any(word in query_lower for word in [
-            "fee", "fees", "balance", "dues", "outstanding"
-        ]):
-            action = "fees"
-
-        elif any(word in query_lower for word in [
-            "employee", "teacher", "staff"
-        ]):
-            action = "employee_search"
-
-        else:
-            action = "student_search"
-
-        # Employee search
-        if action == "employee_search":
-
-            employee = find_record_in_query(
-                query,
-                "employees",
-                tenant_id,
-                branch_id
-            )
-
-            if not employee:
-                return {
-                    "source_results": [{
-                        "source": "school_db",
-                        "status": "no_results",
-                        "message": "No matching employee found."
-                    }]
-                }
-
-            results = [employee]
-
-            return {
-                "source_results": [{
-                    "source": "school_db",
-                    "status": "success",
-                    "action": action,
-                    "data": results
-                }]
-            }
-
-        # Identify student for student-related operations
-        student = find_record_in_query(
-            query,
-            "students",
-            tenant_id,
-            branch_id
+    session_factory = database_connection.SessionLocal
+    if session_factory is None:
+        logger.error(
+            "Agent trace [%s]: student database session unavailable; "
+            "check IS_DB_CONNECT and PostgreSQL connection settings.",
+            trace_id,
         )
+        return {
+            "source_results": [{
+                "source": "school_db",
+                "status": "error",
+                "message": "Student database is not connected.",
+            }]
+        }
 
-        if not student:
-
-            return {
-                "source_results": [{
-                    "source": "school_db",
-                    "status": "no_results",
-                    "message": (
-                        "Student not found or the query matches "
-                        "multiple students. Please provide a full name "
-                        "or student ID."
-                    )
-                }]
-            }
-
-        student_id = student["student_id"]
-
-        # Execute the requested operation
-        if action == "attendance":
-
-            data = get_student_attendance(
-                student_id,
-                tenant_id,
-                branch_id
-            )
-
-        elif action == "fees":
-
-            data = get_student_fees(
-                student_id,
-                tenant_id,
-                branch_id
-            )
-
-        elif action == "fee_payments":
-
-            data = get_student_fee_payments(
-                student_id,
-                tenant_id,
-                branch_id
-            )
-
-        elif action == "transport":
-
-            data = get_student_transport_details(
-                student_id,
-                tenant_id,
-                branch_id
-            )
-
+    db = None
+    try:
+        logger.info(
+            "Agent trace [%s]: opening SQL session for action=%s.",
+            trace_id,
+            action,
+        )
+        db = session_factory()
+        if action == "student_list":
+            students = fetch_all_students(db, trace_id=trace_id)
         else:
-
-            data = [student]
-
+            students = search_student_records(
+                db,
+                name=[student_name],
+                trace_id=trace_id,
+            )
+        data = [
+            {
+                "student_id": student.student_id,
+                "full_name": " ".join(
+                    part
+                    for part in (student.first_name, student.last_name)
+                    if part
+                ),
+                "age": student.age,
+                "class_name": student.class_name,
+                "email": student.email,
+                "created_at": (
+                    student.created_at.isoformat()
+                    if student.created_at
+                    else None
+                ),
+            }
+            for student in students
+        ]
+        logger.info(
+            "Agent trace [%s]: SQL action=%s returned %d student records.",
+            trace_id,
+            action,
+            len(data),
+        )
         return {
             "source_results": [{
                 "source": "school_db",
                 "status": "success" if data else "no_results",
                 "action": action,
-                "student_id": student_id,
-                "student_name": student["full_name"],
-                "data": data
+                "data": data,
             }]
         }
-
     except Exception:
-
-        logging.exception("School database search failed.")
-
+        logger.exception(
+            "Agent trace [%s]: student roster database retrieval failed.",
+            trace_id,
+        )
         return {
             "source_results": [{
                 "source": "school_db",
                 "status": "error",
-                "message": "School database operation failed."
+                "message": "Student database operation failed.",
             }]
         }
+    finally:
+        if db is not None:
+            db.close()
+            logger.info(
+                "Agent trace [%s]: SQL session closed.",
+                trace_id,
+            )
 
 
 def clarification_node(state: AgentState):

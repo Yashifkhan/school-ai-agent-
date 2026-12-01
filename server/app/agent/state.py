@@ -39,12 +39,9 @@ class AgentState(TypedDict):
         operator.add
     ]
 
-    # Trusted context supplied by the backend
-    tenant_id: NotRequired[str]
-
-    # Optional branch restriction
-    branch_id: NotRequired[str | None]
     provider: NotRequired[str]
     model: NotRequired[str]
+    conversation_id: NotRequired[str]
+    student_search_name: NotRequired[str]
     final_answer: NotRequired[str]
     conversation_history: NotRequired[list[dict[str, str]]]

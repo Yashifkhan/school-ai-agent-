@@ -161,8 +161,9 @@ class RoutingTests(unittest.TestCase):
                 )))
 
         self.assertIn("rephrase your question", response.answer)
-        self.assertIn("Chats object:", logs.output[0])
-        self.assertIn("Earlier question", logs.output[0])
+        self.assertIn("request received", logs.output[0])
+        self.assertIn("messages=3", logs.output[0])
+        self.assertNotIn("Earlier question", "\n".join(logs.output))
 
 
 if __name__ == "__main__":
