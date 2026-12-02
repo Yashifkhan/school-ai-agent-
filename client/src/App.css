@@ -1298,3 +1298,205 @@ textarea:focus-visible {
     transition-duration: 0.01ms !important;
   }
 }
+
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 9px;
+  border: 1px solid #e6e5f0;
+  border-radius: 8px;
+  color: #575b6e;
+  background: #fff;
+  cursor: pointer;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.theme-toggle:hover {
+  border-color: #c9c3f4;
+  color: #6253c7;
+}
+
+.app-shell[data-theme="dark"] {
+  color-scheme: dark;
+  color: #e2e5f0;
+  background:
+    radial-gradient(ellipse at 75% 4%, rgba(84, 72, 152, 0.16), transparent 34%),
+    #10121a;
+}
+
+.app-shell[data-theme="dark"] .sidebar {
+  border-color: #282b38;
+  background: rgba(22, 24, 34, 0.96);
+}
+
+.app-shell[data-theme="dark"] .brand-name,
+.app-shell[data-theme="dark"] .workspace-copy strong,
+.app-shell[data-theme="dark"] .breadcrumb strong,
+.app-shell[data-theme="dark"] .suggestion-content strong,
+.app-shell[data-theme="dark"] .message-meta strong {
+  color: #e4e6f0;
+}
+
+.app-shell[data-theme="dark"] .workspace-card,
+.app-shell[data-theme="dark"] .flow-step-icon {
+  border-color: #303342;
+  background: #1c1f2b;
+}
+
+.app-shell[data-theme="dark"] .workspace-avatar {
+  border-color: #3a355f;
+  background: #292541;
+}
+
+.app-shell[data-theme="dark"] .nav-item,
+.app-shell[data-theme="dark"] .conversation-list-item,
+.app-shell[data-theme="dark"] .flow-step {
+  color: #a4a8ba;
+}
+
+.app-shell[data-theme="dark"] .nav-item:hover,
+.app-shell[data-theme="dark"] .conversation-list-item:hover,
+.app-shell[data-theme="dark"] .conversation-list-item-active {
+  color: #c4bbff;
+  background: #29263d;
+}
+
+.app-shell[data-theme="dark"] .nav-item-active,
+.app-shell[data-theme="dark"] .nav-item-active:hover {
+  color: #c4bbff;
+  background: #29263d;
+}
+
+.app-shell[data-theme="dark"] .nav-count,
+.app-shell[data-theme="dark"] .status-pill,
+.app-shell[data-theme="dark"] .new-chat-button,
+.app-shell[data-theme="dark"] .theme-toggle {
+  border-color: #343746;
+  color: #c2c5d2;
+  background: #20232f;
+}
+
+.app-shell[data-theme="dark"] .new-chat-button:hover,
+.app-shell[data-theme="dark"] .theme-toggle:hover {
+  border-color: #6257a1;
+  color: #d0c9ff;
+}
+
+.app-shell[data-theme="dark"] .sidebar-divider,
+.app-shell[data-theme="dark"] .sidebar-footer {
+  border-color: #2a2d39;
+}
+
+.app-shell[data-theme="dark"] .flow-connector {
+  border-color: #3a3d4b;
+}
+
+.app-shell[data-theme="dark"] .main-panel,
+.app-shell[data-theme="dark"] .chat-area {
+  background: transparent;
+}
+
+.app-shell[data-theme="dark"] .topbar {
+  border-color: #292c38;
+  background: rgba(20, 22, 32, 0.72);
+}
+
+.app-shell[data-theme="dark"] .breadcrumb,
+.app-shell[data-theme="dark"] .message-meta,
+.app-shell[data-theme="dark"] .welcome-description,
+.app-shell[data-theme="dark"] .suggestion-content > span,
+.app-shell[data-theme="dark"] .thinking-card,
+.app-shell[data-theme="dark"] .composer-hint,
+.app-shell[data-theme="dark"] .composer-disclaimer {
+  color: #a0a4b5;
+}
+
+.app-shell[data-theme="dark"] .welcome-screen h1 {
+  color: #e5e6ef;
+}
+
+.app-shell[data-theme="dark"] .suggestion-card,
+.app-shell[data-theme="dark"] .message-content,
+.app-shell[data-theme="dark"] .thinking-card,
+.app-shell[data-theme="dark"] .composer {
+  border-color: #303342;
+  background: rgba(27, 30, 42, 0.94);
+}
+
+.app-shell[data-theme="dark"] .suggestion-card:hover:not(:disabled) {
+  border-color: #5a5190;
+  background: #222435;
+}
+
+.app-shell[data-theme="dark"] .suggestion-icon {
+  border-color: #403a64;
+  color: #b6aaff;
+  background: #292541;
+}
+
+.app-shell[data-theme="dark"] .message-content {
+  color: #d0d3df;
+}
+
+.app-shell[data-theme="dark"] .user-content {
+  border-color: #7669d0;
+  color: #fff;
+  background: linear-gradient(130deg, #786bd7, #6658c5);
+}
+
+.app-shell[data-theme="dark"] .composer-wrap {
+  background: linear-gradient(180deg, rgba(16, 18, 26, 0), #10121a 13%);
+}
+
+.app-shell[data-theme="dark"] .composer textarea,
+.app-shell[data-theme="dark"] .model-selector select {
+  color: #e0e2ec;
+}
+
+.app-shell[data-theme="dark"] .model-selector {
+  border-color: #353847;
+  color: #b5b8c6;
+  background: #20232f;
+}
+
+.app-shell[data-theme="dark"] .composer-hint kbd {
+  border-color: #383b49;
+  color: #b5b8c6;
+  background: #20232f;
+}
+
+.app-shell[data-theme="dark"] .send-button:not(.send-ready) {
+  color: #85899b;
+  background: #303342;
+}
+
+.app-shell[data-theme="dark"] .icon-button {
+  color: #b0b3c1;
+}
+
+.app-shell[data-theme="dark"] .icon-button:hover {
+  border-color: #383b49;
+  color: #c4bbff;
+  background: #20232f;
+}
+
+.app-shell[data-theme="dark"] .conversation-error {
+  border-color: #633b3d;
+  color: #f0aaa6;
+  background: #2b1d23;
+}
+
+@media (max-width: 680px) {
+  .theme-toggle {
+    width: 32px;
+    padding: 0;
+  }
+
+  .theme-toggle span {
+    display: none;
+  }
+}

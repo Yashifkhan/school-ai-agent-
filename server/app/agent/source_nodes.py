@@ -9,6 +9,7 @@ import time
 from app.tools.vector_search import search_school_documents
 
 from app.database import connection as database_connection
+from app.services.db_function import get_branch_by_id
 from app.services.student_service import get_all_students
 from app.services.student_service import search_students as search_student_records
 
@@ -144,7 +145,9 @@ def school_db_node(state: AgentState):
     classification = state.get("classification")
 
     if not classification or classification.intent not in {
+        "branch_info",
         "list_students",
+        "student_count",
         "student_profile",
         "student_search",
     }:
@@ -165,11 +168,24 @@ def school_db_node(state: AgentState):
         }
 
     action_by_intent = {
+        "branch_info": "branch_info",
         "list_students": "student_list",
+        "student_count": "student_count",
         "student_profile": "student_profile",
         "student_search": "student_search",
     }
     action = action_by_intent[classification.intent]
+    branch_id = state.get("branch_id")
+    branch_actions = {"branch_info", "student_list", "student_count"}
+    if action in branch_actions and branch_id is None:
+        return {
+            "source_results": [{
+                "source": "school_db",
+                "status": "error",
+                "message": "A branch ID is required for this request.",
+            }]
+        }
+
     search_filters = state.get("student_search_filters")
     if action in {"student_profile", "student_search"} and not search_filters:
         return {
@@ -203,8 +219,71 @@ def school_db_node(state: AgentState):
             action,
         )
         db = session_factory()
-        if action == "student_list":
-            students = get_all_students(db, trace_id=trace_id)
+        if action in branch_actions:
+            branch = get_branch_by_id(
+                db,
+                branch_id=branch_id,
+                trace_id=trace_id,
+            )
+            if branch is None:
+                logger.warning(
+                    "Agent trace [%s]: branch ID [%s] was not found.",
+                    trace_id,
+                    branch_id,
+                )
+                return {
+                    "source_results": [{
+                        "source": "school_db",
+                        "status": "error",
+                        "message": f"Branch ID {branch_id} was not found.",
+                    }]
+                }
+
+            if action == "branch_info":
+                return {
+                    "source_results": [{
+                        "source": "school_db",
+                        "status": "success",
+                        "action": action,
+                        "data": {
+                            "id": branch.id,
+                            "branch_name": branch.branch_name,
+                            "location": branch.location,
+                            "outlet_id": branch.outlet_id,
+                            "email": branch.email,
+                            "mobile_number": branch.mobile_number,
+                            "status": branch.status,
+                            "created_at": (
+                                branch.created_at.isoformat()
+                                if branch.created_at
+                                else None
+                            ),
+                            "updated_at": (
+                                branch.updated_at.isoformat()
+                                if branch.updated_at
+                                else None
+                            ),
+                        },
+                    }]
+                }
+
+            students = get_all_students(
+                db,
+                branch_id=branch_id,
+                trace_id=trace_id,
+            )
+            if action == "student_count":
+                return {
+                    "source_results": [{
+                        "source": "school_db",
+                        "status": "success",
+                        "action": action,
+                        "data": {
+                            "count": len(students),
+                            "branch_name": branch.branch_name,
+                        },
+                    }]
+                }
         else:
             students = search_student_records(
                 db,

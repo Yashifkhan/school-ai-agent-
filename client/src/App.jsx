@@ -63,6 +63,8 @@ function Icon({ name, size = 18, className = '' }) {
     send: <><path d="m21 3-7.5 18-3.8-7.7L2 9.5 21 3Z" /><path d="M9.7 13.3 14 9" /></>,
     sparkles: <><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3Z" /><path d="m19 14 1.1 2.9L23 18l-2.9 1.1L19 22l-1.1-2.9L15 18l2.9-1.1L19 14Z" /></>,
     retry: <><path d="M20 7v5h-5" /><path d="M4.9 9A7.5 7.5 0 0 1 18 6l2 6" /><path d="M4 17v-5h5" /><path d="M19.1 15A7.5 7.5 0 0 1 6 18l-2-6" /></>,
+    moon: <><path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z" /></>,
+    sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42" /></>,
   }
 
   return <svg {...sharedProps}>{paths[name] ?? paths.sparkles}</svg>
@@ -111,6 +113,10 @@ function getModelSelection(catalog, currentSelection = {}) {
 }
 
 function App() {
+  const [theme, setTheme] = useState(
+    () => localStorage.getItem('aster-theme') === 'light' ? 'light' : 'dark',
+  )
+  const [branchId] = useState(2)
   const [conversations, setConversations] = useState([])
   const [activeConversationId, setActiveConversationId] = useState(null)
   const [draft, setDraft] = useState('')
@@ -127,6 +133,10 @@ function App() {
   const shouldAutoScrollRef = useRef(true)
   const activeRequestRef = useRef(null)
   const initialConversationPromiseRef = useRef(null)
+
+  useEffect(() => {
+    localStorage.setItem('aster-theme', theme)
+  }, [theme])
 
   const activeConversation = conversations.find(
     (conversation) => conversation.conversation_id === activeConversationId,
@@ -250,6 +260,7 @@ function App() {
         body: JSON.stringify({
           conversation_id: conversationId,
           conversation_history: conversationHistory,
+          branch_id: branchId,
           provider: selection.provider,
           model: selection.model,
         }),
@@ -298,7 +309,7 @@ function App() {
         setIsSending(false)
       }
     }
-  }, [updateConversationMessages])
+  }, [branchId, updateConversationMessages])
 
   const sendMessage = useCallback((value = draft) => {
     const query = value.trim()
@@ -449,7 +460,7 @@ function App() {
   }[apiStatus]
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-theme={theme}>
       {sidebarOpen && (
         <button
           className="sidebar-backdrop"
@@ -566,6 +577,15 @@ function App() {
             </div>
           </div>
           <div className="topbar-actions">
+            <button
+              className="theme-toggle"
+              onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}
+              aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+              title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+            >
+              <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={16} />
+              <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
+            </button>
             <div
               className={`status-pill status-${apiStatus}`}
               role="status"

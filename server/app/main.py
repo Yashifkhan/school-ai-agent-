@@ -56,6 +56,7 @@ class ChatRequest(BaseModel):
 
     conversation_id: UUID
     conversation_history: list[ConversationMessage] = Field(default_factory=list)
+    branch_id: int = Field(gt=0)
     provider: Literal["gemini", "groq"] | None = None
     model: str | None = Field(default=None, min_length=1, max_length=100)
 
@@ -74,6 +75,7 @@ async def run_agent(
     provider: str,
     model: str,
     conversation_history: list[dict[str, str]],
+    branch_id: int,
 ) -> str:
     from app.agent.graph import agent_graph
 
@@ -91,6 +93,7 @@ async def run_agent(
             "provider": provider,
             "model": model,
             "conversation_id": str(conversation_id),
+            "branch_id": branch_id,
         }, config={"configurable": {"thread_id": str(conversation_id)}})
         classification = result.get("classification")
         logger.info(
@@ -210,6 +213,7 @@ async def chat(request: ChatRequest) -> ChatResponse:
                 message.model_dump()
                 for message in request.conversation_history[:-1]
             ],
+            request.branch_id,
         )
     except Exception as error:
         logger.exception(

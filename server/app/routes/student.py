@@ -19,13 +19,15 @@ router = APIRouter(
 
 
 @router.get("/")
-def get_students(db: Session = Depends(get_db)):
+def get_students(
+    branch_id: int = Query(..., gt=0),
+    db: Session = Depends(get_db),
+):
     logger.info("Student controller: GET / requested.")
-    students = fetch_all_students(db)
+    students = fetch_all_students(db, branch_id=branch_id)
     logger.info(
         "Student controller: returning %d student records.",
         len(students),
-        print("student reched get function  after retrive db ",students)
     )
     return students
 

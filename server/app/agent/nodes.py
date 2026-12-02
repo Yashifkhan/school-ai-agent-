@@ -50,10 +50,35 @@ def is_student_roster_query(query: str) -> bool:
         )
         or re.search(
             r"\b(?:list|show|display|get|fetch)\s+(?:me\s+)?"
-            r"(?:all\s+)?(?:the\s+)?(?:students?|pupils?)\b",
+            r"(?:all\s+)?(?:the\s+)?(?:all\s+)?(?:students?|pupils?)\b",
             normalized_query,
         )
     )
+
+
+def is_branch_info_query(query: str) -> bool:
+    normalized_query = " ".join(query.lower().split())
+    return bool(
+        re.search(r"\bbranch\b", normalized_query)
+        and re.search(
+            r"\b(?:info(?:rmation)?|details?|name|location|about)\b",
+            normalized_query,
+        )
+    )
+
+
+def is_student_count_query(query: str) -> bool:
+    normalized_query = " ".join(query.lower().split())
+    mentions_students = re.search(
+        r"\b(?:students?|pupils?)\b",
+        normalized_query,
+    )
+    asks_count = re.search(
+        r"\bhow\s+(?:to\s+)?many\b|\b(?:count|number)\s+of\b|"
+        r"\b(?:student|pupil)\s+(?:count|number)\b",
+        normalized_query,
+    )
+    return bool(mentions_students and asks_count)
 
 
 def extract_student_search_name(query: str) -> str | None:
@@ -101,6 +126,13 @@ def extract_student_search_name(query: str) -> str | None:
     candidate = candidate.strip(" \t\r\n.,?!'\"")
 
     if candidate.lower() in {"student", "students", "pupil", "pupils", "school"}:
+        return None
+
+    if re.fullmatch(
+        r"(?:the\s+)?all\s+(?:students?|pupils?)",
+        candidate,
+        re.IGNORECASE,
+    ):
         return None
 
     if not re.fullmatch(r"[A-Za-z][A-Za-z' -]{0,99}", candidate):
@@ -221,6 +253,32 @@ def classify_query_node(state: AgentState):
 
     query = state["query"]
 
+    if is_branch_info_query(query):
+        intent = "branch_info"
+        reason = "The user requested information about the active branch."
+    elif is_student_count_query(query):
+        intent = "student_count"
+        reason = "The user requested a student count for the active branch."
+    else:
+        intent = None
+
+    if intent:
+        logger.info(
+            "Agent trace [%s]: classified intent=%s sources=school_db "
+            "without an LLM classifier call.",
+            state.get("conversation_id", "unknown"),
+            intent,
+        )
+        return {
+            "classification": QueryClassification(
+                intent=intent,
+                sources=["school_db"],
+                needs_clarification=False,
+                clarification_question=None,
+                reason=reason,
+            )
+        }
+
     search_filters = extract_student_search_filters(query)
     if search_filters:
         is_profile_query = (
@@ -251,7 +309,7 @@ def classify_query_node(state: AgentState):
             "student_search_filters": search_filters,
         }
 
-    if is_student_roster_query(query):
+    if not search_filters and is_student_roster_query(query):
         logger.info(
             "Agent trace [%s]: classified intent=list_students sources=school_db "
             "without an LLM classifier call.",

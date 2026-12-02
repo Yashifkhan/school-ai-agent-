@@ -6,34 +6,48 @@ from sqlalchemy.orm import Session
 from app.database import connection as database_connection
 
 from app.models.student import Student
+from app.models.student_branch_mapping import StudentBranchMapping
 
 logger = logging.getLogger(__name__)
 
 
 
-
 def get_all_students(
     db: Session,
+    branch_id: int,
     trace_id: str | None = None
 ):
     print("All students function executed")
-    print("Parameter value:", trace_id)
+    print("Branch ID:", branch_id)
 
     logger.info(
-        "Student service trace [%s]: querying all students.",
+        "Student service trace [%s]: querying students for branch [%s].",
         trace_id or "controller",
+        branch_id,
     )
 
     try:
-        students = db.scalars(select(Student)).all()
-
-        logger.info(
-            "Student service trace [%s]: query returned %d students.",
-            trace_id or "controller",
-            len(students),
+        stmt = (
+            select(Student)
+            .join(
+                StudentBranchMapping,
+                Student.student_id == StudentBranchMapping.student_id
+            )
+            .where(
+                StudentBranchMapping.branch_id == branch_id
+            )
         )
 
-        print("DB student info:", students)
+        students = db.scalars(stmt).all()
+
+        logger.info(
+            "Student service trace [%s]: returned %d students for branch [%s].",
+            trace_id or "controller",
+            len(students),
+            branch_id,
+        )
+
+        print("Total students:", len(students))
 
         return students
 
@@ -43,7 +57,6 @@ def get_all_students(
             trace_id or "controller",
         )
         raise
-
 
 def search_students(
     db: Session,
@@ -137,7 +150,8 @@ def test_get_all_students():
         print("\nTesting get_all_students()")
 
         students = get_all_students(
-            db,
+            db=db,
+            branch_id=2,
             trace_id="TEST001"
         )
 
@@ -163,8 +177,6 @@ def test_get_all_students():
     finally:
         db.close()
         database_connection.close_database()
-
-
 
 
 
@@ -220,8 +232,8 @@ def test_search_students():
 
 
 if __name__ == "__main__":
-    # test_get_all_students()
-   test_search_students()
+    test_get_all_students()
+#    test_search_students()
 
 
 

@@ -83,7 +83,7 @@ def response_node(state: AgentState) -> dict:
             detail = first_error.get("message", "Database retrieval failed.")
             return {
                 "final_answer": (
-                    f"I couldn't retrieve the student records: {detail} "
+                    f"I couldn't retrieve the requested school records: {detail} "
                     "Check the backend logs using the conversation ID "
                     "for details."
                 )
@@ -99,6 +99,58 @@ def response_node(state: AgentState) -> dict:
     if len(source_results) == 1:
         result = source_results[0]
         content = result.get("content")
+        if (
+            result.get("source") == "school_db"
+            and result.get("action") == "branch_info"
+        ):
+            branch = result.get("data", {})
+            if not isinstance(branch, dict) or not branch.get("branch_name"):
+                return {"final_answer": "Branch information is unavailable."}
+
+            fields = [
+                ("Branch ID", "id"),
+                ("Branch name", "branch_name"),
+                ("Location", "location"),
+                ("Outlet ID", "outlet_id"),
+                ("Email", "email"),
+                ("Mobile number", "mobile_number"),
+                ("Status", "status"),
+                ("Created at", "created_at"),
+                ("Updated at", "updated_at"),
+            ]
+            details = []
+            for label, key in fields:
+                value = branch.get(key)
+                details.append(
+                    f"{label}: {value if value is not None else 'Not set'}"
+                )
+            details.append("Password: Not shown for security.")
+            return {"final_answer": "\n".join(details)}
+
+        if (
+            result.get("source") == "school_db"
+            and result.get("action") == "student_count"
+        ):
+            count_data = result.get("data", {})
+            if (
+                not isinstance(count_data, dict)
+                or not isinstance(count_data.get("count"), int)
+            ):
+                return {
+                    "final_answer": "The student count is unavailable."
+                }
+
+            count = count_data["count"]
+            branch_name = count_data.get("branch_name")
+            branch_label = branch_name or "your branch"
+            noun = "student" if count == 1 else "students"
+            verb = "is" if count == 1 else "are"
+            return {
+                "final_answer": (
+                    f"There {verb} {count} {noun} in {branch_label}."
+                )
+            }
+
         if (
             result.get("source") == "school_db"
             and result.get("action") == "student_list"
