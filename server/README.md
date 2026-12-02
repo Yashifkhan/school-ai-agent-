@@ -26,6 +26,8 @@ Interactive API documentation is available at `http://127.0.0.1:8000/docs`.
 ## Endpoints
 
 - `GET /health` — reports API liveness and available provider/model choices.
+- `POST /api/login` — checks a branch email/mobile number and password, then
+  returns the branch's non-password profile fields.
 - `POST /api/conversations` — creates an in-memory conversation UUID.
 - `POST /api/chat` — runs a question through the agent.
 
@@ -45,6 +47,7 @@ Example request:
 ```json
 {
   "conversation_id": "f1a8b86c-f129-4f3e-b9e0-625f1157e94f",
+  "branch_id": 2,
   "conversation_history": [
     {"role": "user", "content": "I need help with student registration."},
     {"role": "assistant", "content": "I can help with that."},
@@ -88,10 +91,13 @@ student records themselves are not written to logs.
 
 ## Single-school student database test
 
-The agent calls `student_service.get_all_students` directly and reads every
-row from the connected `students` table without tenant or branch context.
-Configure `IS_DB_CONNECT=true` and a working PostgreSQL connection. The SQL
-`Student` model has no tenant or branch columns, so use only a database
-dedicated to one test school. Other school-data operations are not connected in
-this single-table test setup. Add tenant/branch authorization before using a
-shared or production database.
+The agent gets branch details with `get_branch_by_id` and filters roster
+queries through `student_branch_mapping` using the request's `branch_id`.
+Configure `IS_DB_CONNECT=true` and a working PostgreSQL connection.
+
+The temporary `POST /api/login` endpoint checks the supplied email/mobile
+number and password directly against the `branches` table. It does not hash
+passwords or issue a server-side session/token, and the client-provided branch
+ID is not an authorization boundary. Use only for local development; replace
+it with proper password hashing and server-verified authentication before
+deploying or using a shared database.

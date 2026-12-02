@@ -5,6 +5,8 @@ const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, ''
 const CHAT_ENDPOINT = `${API_BASE_URL}/api/chat`
 const CONVERSATIONS_ENDPOINT = `${API_BASE_URL}/api/conversations`
 const HEALTH_ENDPOINT = `${API_BASE_URL}/health`
+const BRANCH_LOGIN_ENDPOINT = `${API_BASE_URL}/api/login`
+const BRANCH_PROFILE_STORAGE_KEY = 'aster-branch-profile'
 
 
 
@@ -37,6 +39,35 @@ const prompts = [
 
 const EMPTY_MESSAGES = []
 
+function getStoredBranchId() {
+  return getStoredBranchProfile()?.branch_id ?? null
+}
+
+function getStoredBranchProfile() {
+  const storedProfile = sessionStorage.getItem(BRANCH_PROFILE_STORAGE_KEY)
+  if (!storedProfile) return null
+
+  try {
+    const profile = JSON.parse(storedProfile)
+    if (
+      profile
+      && typeof profile === 'object'
+      && !Array.isArray(profile)
+      && Number.isSafeInteger(profile.branch_id)
+      && typeof profile.branch_name === 'string'
+    ) {
+      return profile
+    }
+
+    console.error('[auth] Stored branch profile has an invalid shape.')
+    return null
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    console.error('[auth] Stored branch profile is not valid JSON.', error)
+    return null
+  }
+}
+
 function Icon({ name, size = 18, className = '' }) {
   const sharedProps = {
     'aria-hidden': true,
@@ -58,7 +89,9 @@ function Icon({ name, size = 18, className = '' }) {
     check: <><path d="m5 12 4 4L19 6" /></>,
     close: <><path d="m18 6-12 12M6 6l12 12" /></>,
     menu: <><path d="M4 7h16M4 12h16M4 17h16" /></>,
+    logout: <><path d="M10 17l5-5-5-5M15 12H3" /><path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6" /></>,
     plus: <><path d="M12 5v14M5 12h14" /></>,
+    profile: <><circle cx="12" cy="8" r="4" /><path d="M5 21a7 7 0 0 1 14 0" /></>,
     route: <><circle cx="6" cy="6" r="2.5" /><circle cx="18" cy="18" r="2.5" /><path d="M8.5 6H14a4 4 0 0 1 0 8h-4a4 4 0 0 0 0 8h5.5" /></>,
     send: <><path d="m21 3-7.5 18-3.8-7.7L2 9.5 21 3Z" /><path d="M9.7 13.3 14 9" /></>,
     sparkles: <><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3Z" /><path d="m19 14 1.1 2.9L23 18l-2.9 1.1L19 22l-1.1-2.9L15 18l2.9-1.1L19 14Z" /></>,
@@ -112,11 +145,16 @@ function getModelSelection(catalog, currentSelection = {}) {
   }
 }
 
-function App() {
+function ChatApp() {
   const [theme, setTheme] = useState(
     () => localStorage.getItem('aster-theme') === 'light' ? 'light' : 'dark',
   )
-  const [branchId] = useState(2)
+  const [branchProfile] = useState(getStoredBranchProfile)
+  const [branchId] = useState(() => branchProfile?.branch_id ?? null)
+  const [branchName] = useState(
+    () => branchProfile?.branch_name || 'School workspace',
+  )
+  const [isProfileOpen, setIsProfileOpen] = useState(false)
   const [conversations, setConversations] = useState([])
   const [activeConversationId, setActiveConversationId] = useState(null)
   const [draft, setDraft] = useState('')
@@ -132,7 +170,19 @@ function App() {
   const chatAreaRef = useRef(null)
   const shouldAutoScrollRef = useRef(true)
   const activeRequestRef = useRef(null)
+  const profileCloseButtonRef = useRef(null)
   const initialConversationPromiseRef = useRef(null)
+
+  useEffect(() => {
+    if (!isProfileOpen) return undefined
+
+    profileCloseButtonRef.current?.focus()
+    const handleEscape = (event) => {
+      if (event.key === 'Escape') setIsProfileOpen(false)
+    }
+    window.addEventListener('keydown', handleEscape)
+    return () => window.removeEventListener('keydown', handleEscape)
+  }, [isProfileOpen])
 
   useEffect(() => {
     localStorage.setItem('aster-theme', theme)
@@ -453,6 +503,11 @@ function App() {
     }
   }
 
+  const handleLogout = () => {
+    sessionStorage.removeItem(BRANCH_PROFILE_STORAGE_KEY)
+    window.location.assign('/login')
+  }
+
   const statusLabel = {
     checking: 'Checking API',
     online: 'API connected',
@@ -490,7 +545,7 @@ function App() {
           <div className="workspace-card">
             <div className="workspace-avatar">S</div>
             <div className="workspace-copy">
-              <strong>School workspace</strong>
+              <strong>{branchName}</strong>
               <span>AI operations assistant</span>
             </div>
             <span className="workspace-indicator" aria-hidden="true" />
@@ -547,15 +602,34 @@ function App() {
 
         </div>
         <div className="sidebar-footer">
-          <div className={`connection-dot connection-${apiStatus}`} />
-          <span>{statusLabel}</span>
+          <div className="sidebar-status">
+            <div className={`connection-dot connection-${apiStatus}`} />
+            <span>{statusLabel}</span>
+            <button
+              className="refresh-status"
+              onClick={refreshApiStatus}
+              aria-label="Check API connection"
+              title="Check API connection"
+            >
+              <Icon name="retry" size={14} />
+            </button>
+          </div>
           <button
-            className="refresh-status"
-            onClick={refreshApiStatus}
-            aria-label="Check API connection"
-            title="Check API connection"
+            className="branch-profile-button"
+            onClick={() => {
+              setSidebarOpen(false)
+              setIsProfileOpen(true)
+            }}
           >
-            <Icon name="retry" size={14} />
+            <Icon name="profile" size={16} />
+            <span>Branch profile</span>
+          </button>
+          <button
+            className="logout-button"
+            onClick={handleLogout}
+          >
+            <Icon name="logout" size={15} />
+            <span>Log out</span>
           </button>
         </div>
       </aside>
@@ -791,8 +865,172 @@ function App() {
           </p>
         </div>
       </main>
+      {isProfileOpen && (
+        <div
+          className="profile-modal-backdrop"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setIsProfileOpen(false)
+          }}
+        >
+          <section
+            className="profile-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="branch-profile-title"
+          >
+            <div className="profile-modal-heading">
+              <div>
+                <span className="profile-modal-eyebrow">WORKSPACE</span>
+                <h2 id="branch-profile-title">Branch profile</h2>
+              </div>
+              <button
+                ref={profileCloseButtonRef}
+                className="icon-button"
+                onClick={() => setIsProfileOpen(false)}
+                aria-label="Close branch profile"
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+            {branchProfile ? (
+              <dl className="profile-details">
+                {[
+                  ['Branch ID', branchProfile.branch_id],
+                  ['Branch name', branchProfile.branch_name],
+                  ['Location', branchProfile.location],
+                  ['Outlet ID', branchProfile.outlet_id],
+                  ['Email', branchProfile.email],
+                  ['Mobile number', branchProfile.mobile_number],
+                  ['Status', branchProfile.status],
+                  ['Created at', branchProfile.created_at],
+                  ['Updated at', branchProfile.updated_at],
+                ].map(([label, value]) => (
+                  <div className="profile-field" key={label}>
+                    <dt>{label}</dt>
+                    <dd>
+                      {value === null || value === undefined || value === ''
+                        ? 'Not provided'
+                        : value}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            ) : (
+              <p className="profile-unavailable" role="alert">
+                Branch details are unavailable. Sign out and sign in again to reload them.
+              </p>
+            )}
+            <p className="profile-security-note">
+              Passwords and other credentials are never displayed here.
+            </p>
+          </section>
+        </div>
+      )}
     </div>
   )
+}
+
+function LoginPage() {
+  const theme = localStorage.getItem('aster-theme') === 'light' ? 'light' : 'dark'
+  const [identifier, setIdentifier] = useState('')
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const [isSubmitting, setIsSubmitting] = useState(false)
+
+  const handleSubmit = async (event) => {
+    event.preventDefault()
+    if (isSubmitting) return
+
+    setError('')
+    setIsSubmitting(true)
+    try {
+      const response = await fetch(BRANCH_LOGIN_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: identifier.trim(),
+          password,
+        }),
+      })
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(result.detail || 'Could not sign in.')
+      }
+      if (
+        !Number.isSafeInteger(result.branch_id)
+        || result.branch_id <= 0
+        || typeof result.branch_name !== 'string'
+      ) {
+        throw new Error('The server returned invalid branch login details.')
+      }
+
+      sessionStorage.setItem(BRANCH_PROFILE_STORAGE_KEY, JSON.stringify(result))
+      window.location.assign('/')
+    } catch (loginError) {
+      setError(
+        loginError instanceof TypeError
+          ? 'Could not connect to the login service. Check that the backend is running.'
+          : loginError.message || 'Could not sign in.',
+      )
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  return (
+    <main className="login-page" data-theme={theme}>
+      <div className="login-card">
+        <div className="brand-mark"><Icon name="sparkles" size={20} /></div>
+        <h1>Branch sign in</h1>
+        <p>Sign in with your branch account.</p>
+        <form className="login-form" onSubmit={handleSubmit}>
+          <label htmlFor="branch-identifier">Branch email or mobile number</label>
+          <input
+            id="branch-identifier"
+            name="identifier"
+            type="text"
+            autoComplete="username"
+            value={identifier}
+            onChange={(event) => setIdentifier(event.target.value)}
+            required
+            maxLength={255}
+          />
+          <label htmlFor="branch-password">Password</label>
+          <input
+            id="branch-password"
+            name="password"
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            required
+            maxLength={255}
+          />
+          {error && <div className="login-error" role="alert">{error}</div>}
+          <button type="submit" disabled={isSubmitting}>
+            {isSubmitting ? 'Signing in…' : 'Sign in'}
+          </button>
+        </form>
+      </div>
+    </main>
+  )
+}
+
+function LoginRedirect() {
+  useEffect(() => {
+    window.location.replace('/login')
+  }, [])
+
+  return (
+    <main className="login-page" aria-live="polite">
+      <p>Redirecting to branch sign in…</p>
+    </main>
+  )
+}
+
+function App() {
+  if (window.location.pathname === '/login') return <LoginPage />
+  return getStoredBranchId() ? <ChatApp /> : <LoginRedirect />
 }
 
 export default App

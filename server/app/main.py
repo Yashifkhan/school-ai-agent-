@@ -1,12 +1,14 @@
 import logging
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Literal
 from uuid import UUID, uuid4
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.orm import Session
 
 from langgraph.types import Overwrite
 
@@ -23,7 +25,9 @@ from app.database.connection import (
     connect_database,
     close_database
 )
+from app.database.dependencies import get_db
 from app.routes.student import router as student_router
+from app.services.db_function import authenticate_branch
 
 logging.basicConfig(level=logging.INFO)
 
@@ -67,6 +71,23 @@ class ChatResponse(BaseModel):
 
 class ConversationResponse(BaseModel):
     conversation_id: UUID
+
+
+class BranchLoginRequest(BaseModel):
+    identifier: str = Field(min_length=1, max_length=255)
+    password: str = Field(min_length=1, max_length=255)
+
+
+class BranchLoginResponse(BaseModel):
+    branch_id: int
+    branch_name: str
+    location: str | None
+    outlet_id: int | None
+    email: str | None
+    mobile_number: str | None
+    status: int
+    created_at: datetime
+    updated_at: datetime
 
 
 async def run_agent(
@@ -141,6 +162,39 @@ async def health() -> dict:
         "ai_configured": selected_provider["configured"],
         **catalog,
     }
+
+
+@app.post(
+    "/api/login",
+    response_model=BranchLoginResponse,
+    tags=["authentication"],
+)
+async def login_branch(
+    request: BranchLoginRequest,
+    db: Session = Depends(get_db),
+) -> BranchLoginResponse:
+    branch = authenticate_branch(
+        db,
+        identifier=request.identifier,
+        password=request.password,
+    )
+    if branch is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid branch email/mobile number or password.",
+        )
+
+    return BranchLoginResponse(
+        branch_id=branch.id,
+        branch_name=branch.branch_name,
+        location=branch.location,
+        outlet_id=branch.outlet_id,
+        email=branch.email,
+        mobile_number=branch.mobile_number,
+        status=branch.status,
+        created_at=branch.created_at,
+        updated_at=branch.updated_at,
+    )
 
 
 @app.post(

@@ -31,10 +31,12 @@ variables; they are embedded in client-side assets.
 The client creates conversations through `POST /api/conversations` and keeps
 each history as `{ conversation_id, conversation_history }`, where history
 entries contain only `role` and `content`. It sends that state to
-`POST /api/chat`, with the current user message last. For now, the frontend
-sends branch ID `2` from React state so student roster requests are scoped to a
-branch. Replace this temporary value with the authenticated user's branch
-context when login is implemented; do not treat a browser-provided ID as an
-authorization boundary. The server logs each received chat object at INFO
-level for local debugging. It validates empty input, reports API errors, and
-supports retry.
+`POST /api/chat`, with the current user message last and the branch ID returned
+by `POST /api/login`. The login accepts a branch email/mobile number and
+password; its direct database comparison is temporary and does not issue a
+server-side session/token. The branch ID is stored in `sessionStorage`, so
+this is not an authorization boundary. Use only for local development until
+proper authentication is implemented. The server logs each received chat
+object at INFO level for local debugging. It validates empty input, reports
+API errors, and supports retry. The sidebar's Branch profile modal shows the
+branch details returned at login, excluding the password.
