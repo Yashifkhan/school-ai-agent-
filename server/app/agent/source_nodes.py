@@ -4,16 +4,39 @@ from app.tools.llm_knowledge import answer_general_question
 from app.tools.web_search import search_web
 import asyncio
 import logging
+import re
 import time
 
 from app.tools.vector_search import search_school_documents
 
 from app.database import connection as database_connection
-from app.services.db_function import get_branch_by_id
+from app.services.db_function import (
+    get_all_classes_by_branch,
+    get_branch_by_id,
+    get_student_count_by_class,
+    get_students_by_class,
+)
 from app.services.student_service import get_all_students
 from app.services.student_service import search_students as search_student_records
 
 logger = logging.getLogger(__name__)
+
+
+def normalize_class_name(class_name: str) -> str:
+    normalized = re.sub(
+        r"\b(?:class|grade|standard)\b",
+        "",
+        " ".join(class_name.casefold().split()),
+    )
+    normalized = " ".join(normalized.split())
+    numeric_name = re.fullmatch(
+        r"0*(\d+)(?:st|nd|rd|th)?",
+        normalized,
+    )
+    if numeric_name:
+        return str(int(numeric_name.group(1)))
+    return normalized
+
 
 def llm_knowledge_node(state: AgentState):
 
@@ -146,14 +169,21 @@ def school_db_node(state: AgentState):
 
     if not classification or classification.intent not in {
         "branch_info",
+        "class_count",
+        "get_class_count",
+        "list_classes",
         "list_students",
         "student_count",
+        "student_count_by_class",
         "student_profile",
         "student_search",
+        "students_by_class",
+        "get_student_count_by_class",
+        "get_students_by_class",
     }:
         logger.warning(
             "Agent trace [%s]: this query is not supported by the "
-            "single-table student database.",
+            "current school database integration.",
             trace_id,
         )
         return {
@@ -161,7 +191,7 @@ def school_db_node(state: AgentState):
                 "source": "school_db",
                 "status": "error",
                 "message": (
-                    "This query is not supported by the current student "
+                    "This query is not supported by the current school "
                     "database integration."
                 ),
             }]
@@ -169,14 +199,29 @@ def school_db_node(state: AgentState):
 
     action_by_intent = {
         "branch_info": "branch_info",
+        "class_count": "class_count",
+        "get_class_count": "class_count",
+        "list_classes": "class_list",
         "list_students": "student_list",
         "student_count": "student_count",
+        "student_count_by_class": "student_count_by_class",
+        "get_student_count_by_class": "student_count_by_class",
         "student_profile": "student_profile",
         "student_search": "student_search",
+        "students_by_class": "students_by_class",
+        "get_students_by_class": "students_by_class",
     }
     action = action_by_intent[classification.intent]
     branch_id = state.get("branch_id")
-    branch_actions = {"branch_info", "student_list", "student_count"}
+    branch_actions = {
+        "branch_info",
+        "class_count",
+        "class_list",
+        "student_list",
+        "student_count",
+        "student_count_by_class",
+        "students_by_class",
+    }
     if action in branch_actions and branch_id is None:
         return {
             "source_results": [{
@@ -193,6 +238,22 @@ def school_db_node(state: AgentState):
                 "source": "school_db",
                 "status": "error",
                 "message": "At least one student search filter is required.",
+            }]
+        }
+    class_name = (
+        search_filters.get("class_name")
+        if search_filters
+        else None
+    )
+    if (
+        action in {"student_count_by_class", "students_by_class"}
+        and not class_name
+    ):
+        return {
+            "source_results": [{
+                "source": "school_db",
+                "status": "error",
+                "message": "A class name is required for this request.",
             }]
         }
 
@@ -267,12 +328,134 @@ def school_db_node(state: AgentState):
                     }]
                 }
 
-            students = get_all_students(
-                db,
-                branch_id=branch_id,
-                trace_id=trace_id,
-            )
-            if action == "student_count":
+            if action in {"class_count", "class_list"}:
+                classes = get_all_classes_by_branch(
+                    db,
+                    branch_id=branch_id,
+                    trace_id=trace_id,
+                )
+                if action == "class_count":
+                    logger.info(
+                        "Agent trace [%s]: SQL action=%s returned %d classes.",
+                        trace_id,
+                        action,
+                        len(classes),
+                    )
+                    return {
+                        "source_results": [{
+                            "source": "school_db",
+                            "status": "success",
+                            "action": action,
+                            "data": {
+                                "count": len(classes),
+                                "branch_name": branch.branch_name,
+                            },
+                        }]
+                    }
+
+                class_data = [
+                    {"class_name": school_class.class_name}
+                    for school_class in classes
+                ]
+                logger.info(
+                    "Agent trace [%s]: SQL action=%s returned %d classes.",
+                    trace_id,
+                    action,
+                    len(class_data),
+                )
+                return {
+                    "source_results": [{
+                        "source": "school_db",
+                        "status": "success" if class_data else "no_results",
+                        "action": action,
+                        "data": class_data,
+                    }]
+                }
+
+            if action in {"student_count_by_class", "students_by_class"}:
+                classes = get_all_classes_by_branch(
+                    db,
+                    branch_id=branch_id,
+                    trace_id=trace_id,
+                )
+                normalized_class_name = normalize_class_name(class_name)
+                matching_classes = [
+                    school_class
+                    for school_class in classes
+                    if normalize_class_name(school_class.class_name)
+                    == normalized_class_name
+                ]
+                if not matching_classes:
+                    return {
+                        "source_results": [{
+                            "source": "school_db",
+                            "status": "no_results",
+                            "action": action,
+                            "class_name": class_name,
+                            "class_found": False,
+                            "data": [],
+                        }]
+                    }
+                if len(matching_classes) > 1:
+                    logger.error(
+                        "Agent trace [%s]: class name [%s] is ambiguous "
+                        "within branch [%s].",
+                        trace_id,
+                        class_name,
+                        branch_id,
+                    )
+                    return {
+                        "source_results": [{
+                            "source": "school_db",
+                            "status": "error",
+                            "message": (
+                                f"More than one class named '{class_name}' "
+                                "exists in this branch."
+                            ),
+                        }]
+                    }
+
+                resolved_class_name = matching_classes[0].class_name
+                if action == "student_count_by_class":
+                    count = get_student_count_by_class(
+                        db=db,
+                        class_name=resolved_class_name,
+                        branch_id=branch_id,
+                        trace_id=trace_id,
+                    )
+                    return {
+                        "source_results": [{
+                            "source": "school_db",
+                            "status": "success",
+                            "action": action,
+                            "class_name": resolved_class_name,
+                            "data": {"count": count},
+                        }]
+                    }
+
+                student_name = (
+                    search_filters.get("student_name")
+                    if search_filters
+                    else None
+                )
+                student_query = {
+                    "student_name": student_name
+                } if isinstance(student_name, str) and student_name.strip() else {}
+                students = get_students_by_class(
+                    db=db,
+                    class_name=resolved_class_name,
+                    branch_id=branch_id,
+                    trace_id=trace_id,
+                    **student_query,
+                )
+                class_name = resolved_class_name
+                action = "students_by_class"
+            elif action == "student_count":
+                students = get_all_students(
+                    db,
+                    branch_id=branch_id,
+                    trace_id=trace_id,
+                )
                 return {
                     "source_results": [{
                         "source": "school_db",
@@ -284,6 +467,12 @@ def school_db_node(state: AgentState):
                         },
                     }]
                 }
+            else:
+                students = get_all_students(
+                    db,
+                    branch_id=branch_id,
+                    trace_id=trace_id,
+                )
         else:
             students = search_student_records(
                 db,
@@ -322,6 +511,11 @@ def school_db_node(state: AgentState):
                 "source": "school_db",
                 "status": "success" if data else "no_results",
                 "action": action,
+                **(
+                    {"class_name": class_name}
+                    if action == "students_by_class"
+                    else {}
+                ),
                 "data": data,
             }]
         }

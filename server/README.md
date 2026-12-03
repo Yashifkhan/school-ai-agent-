@@ -91,8 +91,12 @@ student records themselves are not written to logs.
 
 ## Single-school student database test
 
-The agent gets branch details with `get_branch_by_id` and filters roster
-queries through `student_branch_mapping` using the request's `branch_id`.
+The agent gets branch details with `get_branch_by_id`, retrieves that
+branch's classes with `get_all_classes_by_branch`, and filters roster queries
+through `student_branch_mapping` using the request's `branch_id`. For
+class-specific queries, it resolves the requested class within the active
+branch, then uses `get_students_by_class` or `get_student_count_by_class`
+through the `student_classes` mapping.
 Configure `IS_DB_CONNECT=true` and a working PostgreSQL connection.
 
 The temporary `POST /api/login` endpoint checks the supplied email/mobile

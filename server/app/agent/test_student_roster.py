@@ -8,6 +8,7 @@ from uuid import uuid4
 from app.agent.graph import agent_graph
 from app.agent.nodes import classify_query_node
 from app.main import app, run_agent
+from app.schemas.routing import QueryClassification
 
 
 class StudentRosterTests(unittest.TestCase):
@@ -26,6 +27,44 @@ class StudentRosterTests(unittest.TestCase):
 
         classify.assert_not_called()
         self.assertEqual(result["classification"].intent, "branch_info")
+        self.assertEqual(result["classification"].sources, ["school_db"])
+
+    def test_branch_email_and_contact_number_use_branch_tool(self):
+        queries = (
+            "get the email of our branch",
+            "get the number of our branch",
+        )
+        for query in queries:
+            with self.subTest(query=query), patch(
+                "app.agent.nodes.classify_query"
+            ) as classify:
+                result = classify_query_node({"query": query})
+
+            classify.assert_not_called()
+            self.assertEqual(result["classification"].intent, "branch_info")
+            self.assertEqual(
+                result["classification"].sources,
+                ["school_db"],
+            )
+
+    def test_branch_classes_query_uses_school_db_without_classifier_call(self):
+        with patch("app.agent.nodes.classify_query") as classify:
+            result = classify_query_node({
+                "query": "Show me all classes in our branch",
+            })
+
+        classify.assert_not_called()
+        self.assertEqual(result["classification"].intent, "list_classes")
+        self.assertEqual(result["classification"].sources, ["school_db"])
+
+    def test_branch_class_count_query_uses_school_db_without_classifier_call(self):
+        with patch("app.agent.nodes.classify_query") as classify:
+            result = classify_query_node({
+                "query": "How many classes are in our branch?",
+            })
+
+        classify.assert_not_called()
+        self.assertEqual(result["classification"].intent, "class_count")
         self.assertEqual(result["classification"].sources, ["school_db"])
 
     def test_student_count_query_uses_school_db_without_classifier_call(self):
@@ -60,10 +99,23 @@ class StudentRosterTests(unittest.TestCase):
             "query": "Show all students in class 10th",
         })
 
-        self.assertEqual(result["classification"].intent, "student_search")
+        self.assertEqual(result["classification"].intent, "students_by_class")
         self.assertEqual(
             result["student_search_filters"],
             {"class_name": "10th"},
+        )
+
+    def test_all_student_info_for_a_class_is_not_treated_as_a_name(self):
+        result = classify_query_node({
+            "query": (
+                "get the all students info this are teaching in class 3"
+            ),
+        })
+
+        self.assertEqual(result["classification"].intent, "students_by_class")
+        self.assertEqual(
+            result["student_search_filters"],
+            {"class_name": "3"},
         )
 
     def test_student_search_extracts_supported_service_filters(self):
@@ -276,6 +328,154 @@ class StudentRosterTests(unittest.TestCase):
             "There are 2 students in North Campus.",
         )
 
+    def test_graph_returns_classes_for_active_branch(self):
+        db = Mock()
+        branch = SimpleNamespace(id=2, branch_name="North Campus")
+        classes = [
+            SimpleNamespace(class_name="Grade 1"),
+            SimpleNamespace(class_name="Grade 2"),
+        ]
+
+        async def run_graph():
+            return await agent_graph.ainvoke(
+                {
+                    "query": "Show me all classes in our branch",
+                    "conversation_id": "branch-classes-test",
+                    "branch_id": 2,
+                    "source_results": [],
+                },
+                config={"configurable": {"thread_id": str(uuid4())}},
+            )
+
+        with (
+            patch(
+                "app.agent.source_nodes.database_connection.SessionLocal",
+                return_value=db,
+            ),
+            patch(
+                "app.agent.source_nodes.get_branch_by_id",
+                return_value=branch,
+            ),
+            patch(
+                "app.agent.source_nodes.get_all_classes_by_branch",
+                return_value=classes,
+            ) as fetch_classes,
+        ):
+            result = asyncio.run(run_graph())
+
+        fetch_classes.assert_called_once_with(
+            db,
+            branch_id=2,
+            trace_id="branch-classes-test",
+        )
+        db.close.assert_called_once_with()
+        self.assertEqual(result["classification"].intent, "list_classes")
+        self.assertEqual(
+            result["final_answer"],
+            "Classes (2):\n- Grade 1\n- Grade 2",
+        )
+
+    def test_graph_returns_class_count_for_active_branch(self):
+        db = Mock()
+        branch = SimpleNamespace(id=2, branch_name="North Campus")
+        classes = [
+            SimpleNamespace(class_name="Grade 1"),
+            SimpleNamespace(class_name="Grade 2"),
+        ]
+
+        async def run_graph():
+            return await agent_graph.ainvoke(
+                {
+                    "query": "How many classes are in our branch?",
+                    "conversation_id": "branch-class-count-test",
+                    "branch_id": 2,
+                    "source_results": [],
+                },
+                config={"configurable": {"thread_id": str(uuid4())}},
+            )
+
+        with (
+            patch(
+                "app.agent.source_nodes.database_connection.SessionLocal",
+                return_value=db,
+            ),
+            patch(
+                "app.agent.source_nodes.get_branch_by_id",
+                return_value=branch,
+            ),
+            patch(
+                "app.agent.source_nodes.get_all_classes_by_branch",
+                return_value=classes,
+            ) as fetch_classes,
+        ):
+            result = asyncio.run(run_graph())
+
+        fetch_classes.assert_called_once_with(
+            db,
+            branch_id=2,
+            trace_id="branch-class-count-test",
+        )
+        db.close.assert_called_once_with()
+        self.assertEqual(result["classification"].intent, "class_count")
+        self.assertEqual(
+            result["final_answer"],
+            "There are 2 classes in North Campus.",
+        )
+
+    def test_graph_supports_classifier_get_class_count_intent(self):
+        db = Mock()
+        branch = SimpleNamespace(id=2, branch_name="North Campus")
+        classes = [SimpleNamespace(class_name="Grade 1")]
+        llm_classification = QueryClassification(
+            intent="get_class_count",
+            sources=["school_db"],
+            needs_clarification=False,
+            clarification_question=None,
+            reason="The user asked for the class count.",
+        )
+
+        async def run_graph():
+            return await agent_graph.ainvoke(
+                {
+                    "query": "How many are there?",
+                    "conversation_id": "llm-class-count-test",
+                    "branch_id": 2,
+                    "source_results": [],
+                },
+                config={"configurable": {"thread_id": str(uuid4())}},
+            )
+
+        with (
+            patch(
+                "app.agent.nodes.classify_query",
+                return_value=llm_classification,
+            ) as classify,
+            patch(
+                "app.agent.source_nodes.database_connection.SessionLocal",
+                return_value=db,
+            ),
+            patch(
+                "app.agent.source_nodes.get_branch_by_id",
+                return_value=branch,
+            ),
+            patch(
+                "app.agent.source_nodes.get_all_classes_by_branch",
+                return_value=classes,
+            ) as fetch_classes,
+        ):
+            result = asyncio.run(run_graph())
+
+        classify.assert_called_once()
+        fetch_classes.assert_called_once_with(
+            db,
+            branch_id=2,
+            trace_id="llm-class-count-test",
+        )
+        self.assertEqual(
+            result["final_answer"],
+            "There is 1 class in North Campus.",
+        )
+
     def test_graph_does_not_query_students_when_branch_is_missing(self):
         db = Mock()
 
@@ -363,8 +563,10 @@ class StudentRosterTests(unittest.TestCase):
         self.assertIn("Class: 7", result["final_answer"])
         self.assertIn("Email: aarav@example.test", result["final_answer"])
 
-    def test_graph_searches_students_by_class_using_service(self):
+    def test_graph_gets_students_by_class(self):
         db = Mock()
+        branch = SimpleNamespace(id=2, branch_name="North Campus")
+        school_class = SimpleNamespace(id=15, class_name="Grade 10")
         student = SimpleNamespace(
             student_id=10,
             first_name="Anaya",
@@ -378,8 +580,9 @@ class StudentRosterTests(unittest.TestCase):
         async def run_graph():
             return await agent_graph.ainvoke(
                 {
-                    "query": "Show all students in class 10th",
+                    "query": "Show students named Anaya in class 10th",
                     "conversation_id": "student-class-search-test",
+                    "branch_id": 2,
                     "source_results": [],
                 },
                 config={"configurable": {"thread_id": str(uuid4())}},
@@ -391,21 +594,152 @@ class StudentRosterTests(unittest.TestCase):
                 return_value=db,
             ),
             patch(
-                "app.agent.source_nodes.search_student_records",
+                "app.agent.source_nodes.get_branch_by_id",
+                return_value=branch,
+            ),
+            patch(
+                "app.agent.source_nodes.get_all_classes_by_branch",
+                return_value=[school_class],
+            ) as fetch_classes,
+            patch(
+                "app.agent.source_nodes.get_students_by_class",
                 return_value=[student],
-            ) as search_students,
+            ) as fetch_students,
         ):
             result = asyncio.run(run_graph())
 
-        search_students.assert_called_once_with(
+        fetch_classes.assert_called_once_with(
             db,
-            class_name="10th",
+            branch_id=2,
+            trace_id="student-class-search-test",
+        )
+        fetch_students.assert_called_once_with(
+            db=db,
+            class_name="Grade 10",
+            branch_id=2,
+            student_name="Anaya",
             trace_id="student-class-search-test",
         )
         db.close.assert_called_once_with()
-        self.assertEqual(result["classification"].intent, "student_search")
+        self.assertEqual(result["classification"].intent, "students_by_class")
+        self.assertIn("Students in Grade 10 (1)", result["final_answer"])
         self.assertIn("Class: 10th", result["final_answer"])
         self.assertIn("Anaya", result["final_answer"])
+
+    def test_graph_lists_all_students_for_the_reported_class_query(self):
+        db = Mock()
+        branch = SimpleNamespace(id=3, branch_name="North Campus")
+        school_class = SimpleNamespace(id=3, class_name="Class 2")
+        student = SimpleNamespace(
+            student_id=11,
+            first_name="Rahul",
+            last_name="Sharma",
+            age=9,
+            class_name="Class 2",
+            email=None,
+            created_at=None,
+        )
+
+        async def run_graph():
+            return await agent_graph.ainvoke(
+                {
+                    "query": "get the all student this are in class2",
+                    "conversation_id": "student-class-roster-query-test",
+                    "branch_id": 3,
+                    "source_results": [],
+                },
+                config={"configurable": {"thread_id": str(uuid4())}},
+            )
+
+        with (
+            patch(
+                "app.agent.source_nodes.database_connection.SessionLocal",
+                return_value=db,
+            ),
+            patch(
+                "app.agent.source_nodes.get_branch_by_id",
+                return_value=branch,
+            ),
+            patch(
+                "app.agent.source_nodes.get_all_classes_by_branch",
+                return_value=[school_class],
+            ),
+            patch(
+                "app.agent.source_nodes.get_students_by_class",
+                return_value=[student],
+            ) as fetch_students,
+        ):
+            result = asyncio.run(run_graph())
+
+        fetch_students.assert_called_once_with(
+            db=db,
+            class_name="Class 2",
+            branch_id=3,
+            trace_id="student-class-roster-query-test",
+        )
+        self.assertEqual(
+            result["classification"].intent,
+            "students_by_class",
+        )
+        self.assertIn("Students in Class 2 (1)", result["final_answer"])
+        self.assertIn("Rahul", result["final_answer"])
+
+    def test_graph_counts_students_by_class(self):
+        db = Mock()
+        branch = SimpleNamespace(id=2, branch_name="North Campus")
+        school_class = SimpleNamespace(id=15, class_name="Grade 3")
+
+        async def run_graph():
+            return await agent_graph.ainvoke(
+                {
+                    "query": "how many student in class 3",
+                    "conversation_id": "student-class-count-test",
+                    "branch_id": 2,
+                    "source_results": [],
+                },
+                config={"configurable": {"thread_id": str(uuid4())}},
+            )
+
+        with (
+            patch(
+                "app.agent.source_nodes.database_connection.SessionLocal",
+                return_value=db,
+            ),
+            patch(
+                "app.agent.source_nodes.get_branch_by_id",
+                return_value=branch,
+            ),
+            patch(
+                "app.agent.source_nodes.get_all_classes_by_branch",
+                return_value=[school_class],
+            ) as fetch_classes,
+            patch(
+                "app.agent.source_nodes.get_student_count_by_class",
+                return_value=23,
+            ) as count_students,
+        ):
+            result = asyncio.run(run_graph())
+
+        fetch_classes.assert_called_once_with(
+            db,
+            branch_id=2,
+            trace_id="student-class-count-test",
+        )
+        count_students.assert_called_once_with(
+            db=db,
+            class_name="Grade 3",
+            branch_id=2,
+            trace_id="student-class-count-test",
+        )
+        db.close.assert_called_once_with()
+        self.assertEqual(
+            result["classification"].intent,
+            "student_count_by_class",
+        )
+        self.assertEqual(
+            result["final_answer"],
+            "There are 23 students in Grade 3.",
+        )
 
     def test_non_roster_database_operations_report_unsupported(self):
         from app.agent.source_nodes import school_db_node
@@ -418,7 +752,7 @@ class StudentRosterTests(unittest.TestCase):
         self.assertEqual(result["source_results"][0]["status"], "error")
         self.assertEqual(
             result["source_results"][0]["message"],
-            "This query is not supported by the current student "
+            "This query is not supported by the current school "
             "database integration.",
         )
 

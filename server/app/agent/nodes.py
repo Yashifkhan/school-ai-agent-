@@ -28,7 +28,9 @@ source unless clarification is genuinely required. Route greetings, thanks,
 and general conversational messages to llm_knowledge. Ask for clarification
 when required information is missing. Do not answer the user's question.
 Requests to list students or search student records by name, age, class, or
-email must use school_db.
+email must use school_db. Requests to list students in a class or count
+students in a class must use school_db. Requests to list or count classes for
+the active branch must also use school_db.
 
 Return one JSON object with these fields: intent (string), sources (array of
 "llm_knowledge", "vector_db", "web_search", or "school_db"),
@@ -49,7 +51,7 @@ def is_student_roster_query(query: str) -> bool:
             normalized_query,
         )
         or re.search(
-            r"\b(?:list|show|display|get|fetch)\s+(?:me\s+)?"
+            r"\b(?:list|show|display|get|fetch|find|search)\s+(?:me\s+)?"
             r"(?:all\s+)?(?:the\s+)?(?:all\s+)?(?:students?|pupils?)\b",
             normalized_query,
         )
@@ -61,7 +63,32 @@ def is_branch_info_query(query: str) -> bool:
     return bool(
         re.search(r"\bbranch\b", normalized_query)
         and re.search(
-            r"\b(?:info(?:rmation)?|details?|name|location|about)\b",
+            r"\b(?:info(?:rmation)?|details?|name|location|about|email|"
+            r"phone|mobile|contact|number)\b",
+            normalized_query,
+        )
+    )
+
+
+def is_branch_classes_query(query: str) -> bool:
+    normalized_query = " ".join(query.lower().split())
+    return bool(
+        re.search(r"\bclasses\b", normalized_query)
+        and re.search(
+            r"\b(?:all|every|list|show|display|get|fetch)\b",
+            normalized_query,
+        )
+    )
+
+
+def is_branch_class_count_query(query: str) -> bool:
+    normalized_query = " ".join(query.lower().split())
+    return bool(
+        re.search(
+            r"\bhow\s+(?:to\s+)?many\s+classes?\b|"
+            r"\b(?:count|number)\s+of\s+classes?\b|"
+            r"\bclasses?\s+(?:count|number)\b|"
+            r"\btotal\s+(?:number\s+of\s+)?classes?\b",
             normalized_query,
         )
     )
@@ -141,6 +168,48 @@ def extract_student_search_name(query: str) -> str | None:
     return candidate
 
 
+def extract_class_scoped_student_name(query: str) -> str | None:
+    has_all_students_phrase = re.search(
+        r"\b(?:all|every)\s+(?:the\s+)?(?:students?|pupils?)\b",
+        query,
+        re.IGNORECASE,
+    )
+    has_explicit_name = re.search(
+        r"\b(?:named|called)\b",
+        query,
+        re.IGNORECASE,
+    )
+    if has_all_students_phrase and not has_explicit_name:
+        return None
+
+    patterns = (
+        r"\b(?:students?|pupils?)\s+(?:named|called)\s+(.+?)\s+"
+        r"(?:in|from)\s+(?:the\s+)?(?:class|grade|standard)\b",
+        r"\b(?:find|search(?:\s+for)?|show|get|fetch)\s+(?:me\s+)?"
+        r"(?:(?:all|the)\s+)?(?:(?:students?|pupils?)\s+)?(.+?)\s+"
+        r"(?:in|from)\s+(?:the\s+)?(?:class|grade|standard)\b",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, query, re.IGNORECASE)
+        if not match:
+            continue
+
+        candidate = match.group(1).strip(" \t\r\n.,?!'\"")
+        if candidate.lower() in {
+            "student",
+            "students",
+            "pupil",
+            "pupils",
+            "all students",
+            "all pupils",
+        }:
+            continue
+        if re.fullmatch(r"[A-Za-z][A-Za-z' -]{0,99}", candidate):
+            return candidate
+
+    return None
+
+
 def extract_student_search_filters(
     query: str,
 ) -> dict[str, str | int] | None:
@@ -152,8 +221,10 @@ def extract_student_search_filters(
         if len(name_parts) > 1:
             filters["last_name"] = " ".join(name_parts[1:])
 
+    class_student_name = extract_class_scoped_student_name(query)
     has_student_reference = bool(
         re.search(r"\b(?:students?|pupils?)\b", query, re.IGNORECASE)
+        or class_student_name
     )
     if has_student_reference:
         first_name_match = re.search(
@@ -190,6 +261,8 @@ def extract_student_search_filters(
             )
         if class_match:
             filters["class_name"] = class_match.group(1).strip()
+            if class_student_name and not is_student_count_query(query):
+                filters["student_name"] = class_student_name
 
         age_match = re.search(
             r"\bage\s*(?:(?:is|of)\s*)?[:=]?\s*(\d{1,3})\b",
@@ -252,8 +325,22 @@ def classify_query(
 def classify_query_node(state: AgentState):
 
     query = state["query"]
+    search_filters = extract_student_search_filters(query)
 
-    if is_branch_info_query(query):
+    if is_branch_class_count_query(query):
+        intent = "class_count"
+        reason = "The user requested the class count for the active branch."
+    elif is_branch_classes_query(query):
+        intent = "list_classes"
+        reason = "The user requested the classes in the active branch."
+    elif (
+        search_filters
+        and set(search_filters) == {"class_name"}
+        and is_student_count_query(query)
+    ):
+        intent = "student_count_by_class"
+        reason = "The user requested a student count for a specific class."
+    elif is_branch_info_query(query):
         intent = "branch_info"
         reason = "The user requested information about the active branch."
     elif is_student_count_query(query):
@@ -276,11 +363,32 @@ def classify_query_node(state: AgentState):
                 needs_clarification=False,
                 clarification_question=None,
                 reason=reason,
-            )
+            ),
+            **(
+                {"student_search_filters": search_filters}
+                if intent == "student_count_by_class"
+                else {}
+            ),
         }
 
-    search_filters = extract_student_search_filters(query)
     if search_filters:
+        if set(search_filters).issubset({"class_name", "student_name"}):
+            logger.info(
+                "Agent trace [%s]: classified intent=students_by_class "
+                "sources=school_db without an LLM classifier call.",
+                state.get("conversation_id", "unknown"),
+            )
+            return {
+                "classification": QueryClassification(
+                    intent="students_by_class",
+                    sources=["school_db"],
+                    needs_clarification=False,
+                    clarification_question=None,
+                    reason="The user requested students belonging to a class.",
+                ),
+                "student_search_filters": search_filters,
+            }
+
         is_profile_query = (
             set(search_filters).issubset({"first_name", "last_name"})
             and bool(

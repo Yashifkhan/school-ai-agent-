@@ -1,12 +1,15 @@
 
 import logging
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, load_only
 
 from app.models.branch import Branch
+from app.models.db_models import Class, StudentClass
+from app.models.student import Student
 
 logger = logging.getLogger(__name__)
+
 
 BRANCH_LOOKUP_COLUMNS = (
     Branch.id,
@@ -110,5 +113,154 @@ def authenticate_branch(
         logger.exception(
             "Branch service trace [%s]: failed to check credentials.",
             trace_id or "controller",
+        )
+        raise
+
+
+
+# get the class of branch
+
+def get_all_classes_by_branch(
+    db: Session,
+    branch_id: int,
+    trace_id: str | None = None
+):
+    """
+    Get all classes belonging to a specific branch.
+    """
+
+    print("classes get function run ")
+
+    log_id = trace_id or "controller"
+    print("branch_id -->> ",branch_id)
+
+    try:
+        logger.info(
+            "[%s] Fetching classes for branch_id=%s",
+            log_id,
+            branch_id
+        )
+
+        stmt = (
+            select(Class)
+            .where(Class.branch_id == branch_id)
+            .order_by(Class.id)
+        )
+
+        classes = db.scalars(stmt).all()
+
+        logger.info(
+            "[%s] Retrieved %s classes for branch_id=%s",
+            log_id,
+            len(classes),
+            branch_id
+        )
+        print("get this classes",classes)
+
+        return classes
+
+    except Exception:
+        logger.exception(
+            "[%s] Error fetching classes for branch_id=%s",
+            log_id,
+            branch_id
+        )
+        raise
+
+
+def get_students_by_class(
+    db: Session,
+    class_name: str,
+    branch_id: int,
+    student_name: str | None = None,
+    trace_id: str | None = None
+):
+    log_id = trace_id or "controller"
+
+    try:
+        stmt = (
+            select(Student)
+            .join(
+                StudentClass,
+                Student.student_id == StudentClass.student_id
+            )
+            .join(
+                Class,
+                StudentClass.class_id == Class.id
+            )
+            .where(
+                Class.class_name.ilike(class_name),
+                Class.branch_id == branch_id,
+            )
+        )
+
+        if student_name:
+            for name_part in student_name.split():
+                stmt = stmt.where(
+                    or_(
+                        Student.first_name.ilike(f"%{name_part}%"),
+                        Student.last_name.ilike(f"%{name_part}%"),
+                    )
+                )
+
+        stmt = stmt.order_by(Student.student_id)
+
+        students = db.scalars(stmt).all()
+
+        logger.info(
+            "[%s] Retrieved %s students",
+            log_id,
+            len(students)
+        )
+
+        return students
+
+    except Exception:
+        logger.exception(
+            "[%s] Error fetching students",
+            log_id
+        )
+        raise
+
+
+def get_student_count_by_class(
+    db: Session,
+    class_name: str,
+    branch_id: int,
+    trace_id: str | None = None
+):
+    log_id = trace_id or "controller"
+
+    try:
+        stmt = (
+            select(func.count(Student.student_id))
+            .join(
+                StudentClass,
+                Student.student_id == StudentClass.student_id
+            )
+            .join(
+                Class,
+                StudentClass.class_id == Class.id
+            )
+            .where(
+                Class.class_name.ilike(class_name),
+                Class.branch_id == branch_id,
+            )
+        )
+
+        total_students = db.scalar(stmt)
+
+        logger.info(
+            "[%s] Total students=%s",
+            log_id,
+            total_students
+        )
+
+        return total_students or 0
+
+    except Exception:
+        logger.exception(
+            "[%s] Error counting students",
+            log_id
         )
         raise

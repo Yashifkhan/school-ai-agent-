@@ -153,9 +153,93 @@ def response_node(state: AgentState) -> dict:
 
         if (
             result.get("source") == "school_db"
-            and result.get("action") == "student_list"
+            and result.get("action") == "class_list"
+        ):
+            classes = result.get("data", [])
+            class_names = [
+                school_class.get("class_name")
+                for school_class in classes
+                if isinstance(school_class, dict)
+                and school_class.get("class_name")
+            ]
+            if not class_names:
+                return {"final_answer": "No classes were found."}
+
+            return {
+                "final_answer": (
+                    f"Classes ({len(class_names)}):\n"
+                    + "\n".join(f"- {name}" for name in class_names)
+                )
+            }
+
+        if (
+            result.get("source") == "school_db"
+            and result.get("action") == "class_count"
+        ):
+            count_data = result.get("data", {})
+            if (
+                not isinstance(count_data, dict)
+                or not isinstance(count_data.get("count"), int)
+            ):
+                return {"final_answer": "The class count is unavailable."}
+
+            count = count_data["count"]
+            branch_name = count_data.get("branch_name") or "your branch"
+            noun = "class" if count == 1 else "classes"
+            verb = "is" if count == 1 else "are"
+            return {
+                "final_answer": (
+                    f"There {verb} {count} {noun} in {branch_name}."
+                )
+            }
+
+        if (
+            result.get("source") == "school_db"
+            and result.get("action") == "student_count_by_class"
+        ):
+            class_name = result.get("class_name") or "the requested class"
+            if (
+                result.get("status") == "no_results"
+                or result.get("class_found") is False
+            ):
+                return {
+                    "final_answer": f"Class '{class_name}' was not found."
+                }
+
+            count_data = result.get("data", {})
+            if (
+                not isinstance(count_data, dict)
+                or not isinstance(count_data.get("count"), int)
+            ):
+                return {
+                    "final_answer": "The student count for this class is unavailable."
+                }
+
+            count = count_data["count"]
+            noun = "student" if count == 1 else "students"
+            verb = "is" if count == 1 else "are"
+            return {
+                "final_answer": (
+                    f"There {verb} {count} {noun} in {class_name}."
+                )
+            }
+
+        if (
+            result.get("source") == "school_db"
+            and result.get("action") in {"student_list", "students_by_class"}
         ):
             if result.get("status") == "no_results":
+                class_name = result.get("class_name")
+                if class_name:
+                    if result.get("class_found") is False:
+                        return {
+                            "final_answer": f"Class '{class_name}' was not found."
+                        }
+                    return {
+                        "final_answer": (
+                            f"No students were found in class {class_name}."
+                        )
+                    }
                 return {"final_answer": "No students were found."}
 
             roster_lines = []
@@ -186,11 +270,23 @@ def response_node(state: AgentState) -> dict:
                 )
                 return {
                     "final_answer": (
-                        f"Students ({len(roster_lines)}):\n"
+                        (
+                            f"Students in {result.get('class_name')} "
+                            f"({len(roster_lines)}):\n"
+                            if result.get("action") == "students_by_class"
+                            else f"Students ({len(roster_lines)}):\n"
+                        )
                         + "\n\n".join(roster_lines)
                     )
                 }
 
+            class_name = result.get("class_name")
+            if class_name:
+                return {
+                    "final_answer": (
+                        f"No students were found in class {class_name}."
+                    )
+                }
             return {"final_answer": "No students were found."}
 
         if (
