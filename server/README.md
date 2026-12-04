@@ -98,6 +98,8 @@ class-specific queries, it resolves the requested class within the active
 branch, then uses `get_students_by_class` or `get_student_count_by_class`
 through the `student_classes` mapping.
 Configure `IS_DB_CONNECT=true` and a working PostgreSQL connection.
+When enabled, API startup logs the connection attempt and success; a
+connection failure is logged and prevents the API from starting.
 
 The temporary `POST /api/login` endpoint checks the supplied email/mobile
 number and password directly against the `branches` table. It does not hash

@@ -16,33 +16,48 @@ def connect_database():
     global engine, SessionLocal
 
     if not settings.IS_DB_CONNECT:
-        logger.info("Database connection disabled")
+        logger.info(
+            "Database connection is disabled; set IS_DB_CONNECT=true to enable it."
+        )
         return
 
-    database_url = (
-        f"postgresql+psycopg://"
-        f"{settings.DB_USER}:{settings.DB_PASSWORD}"
-        f"@{settings.DB_HOST}:{settings.DB_PORT}"
-        f"/{settings.DB_NAME}"
-    )
+    logger.info("Connecting to the configured PostgreSQL database.")
 
-    engine = create_engine(
-        database_url,
-        pool_pre_ping=True
-    )
+    try:
+        database_url = (
+            f"postgresql+psycopg://"
+            f"{settings.DB_USER}:{settings.SUPABASE_PASSWORD}"
+            f"@{settings.DB_HOST}:{settings.DB_PORT}"
+            f"/{settings.DB_NAME}"
+        )
 
-    with engine.connect() as connection:
-        connection.execute(text("SELECT 1"))
+        engine = create_engine(
+            database_url,
+            pool_pre_ping=True
+        )
 
-    SessionLocal = sessionmaker(
-        bind=engine,
-        autoflush=False,
-        autocommit=False
-    )
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
 
-    logger.info("PostgreSQL connected successfully")
+        SessionLocal = sessionmaker(
+            bind=engine,
+            autoflush=False,
+            autocommit=False
+        )
 
+    except Exception:
+        failed_engine = engine
+        engine = None
+        SessionLocal = None
+        logger.exception("Database connection failed.")
+        if failed_engine is not None:
+            try:
+                failed_engine.dispose()
+            except Exception:
+                logger.exception("Failed to dispose the database engine.")
+        raise
 
+    logger.info("Database connected successfully.")
 
 def close_database():
 

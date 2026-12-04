@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     DB_PORT: int = 5432
     DB_NAME: str
     DB_USER: str
-    DB_PASSWORD: str | None = None
+    SUPABASE_PASSWORD: str | None = None
 
     model_config = SettingsConfigDict(
         env_file=".env",

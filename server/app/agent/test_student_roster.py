@@ -6,12 +6,53 @@ from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 from app.agent.graph import agent_graph
+from app.agent.class_names import normalize_class_name
 from app.agent.nodes import classify_query_node
 from app.main import app, run_agent
 from app.schemas.routing import QueryClassification
+from app.routes.student import get_students
+from app.services.student_service import get_all_students
 
 
 class StudentRosterTests(unittest.TestCase):
+    def test_get_all_students_does_not_select_class_name(self):
+        db = Mock()
+        db.scalars.return_value.all.return_value = []
+
+        get_all_students(db, branch_id=2)
+
+        statement = db.scalars.call_args.args[0]
+        self.assertNotIn("students.class_name", str(statement))
+
+    def test_student_list_endpoint_omits_class_name(self):
+        student = SimpleNamespace(
+            student_id=1,
+            first_name="Aarav",
+            last_name="Sharma",
+            age=12,
+            class_name="Class 2",
+            email="aarav@example.test",
+            created_at=None,
+        )
+
+        with patch(
+            "app.routes.student.fetch_all_students",
+            return_value=[student],
+        ):
+            result = get_students(branch_id=2, db=Mock())
+
+        self.assertEqual(
+            result,
+            [{
+                "student_id": 1,
+                "first_name": "Aarav",
+                "last_name": "Sharma",
+                "age": 12,
+                "email": "aarav@example.test",
+                "created_at": None,
+            }],
+        )
+
     def test_roster_query_uses_school_db_without_classifier_call(self):
         with patch("app.agent.nodes.classify_query") as classify:
             result = classify_query_node({"query": "Show me all students"})
@@ -103,6 +144,58 @@ class StudentRosterTests(unittest.TestCase):
         self.assertEqual(
             result["student_search_filters"],
             {"class_name": "10th"},
+        )
+
+    def test_class_number_variants_are_extracted_consistently(self):
+        queries = (
+            ("get the students in class 2", "2"),
+            ("get the students in Class2", "2"),
+            ("get the students in 2 class", "2"),
+            ("get the students in two class", "two"),
+            ("get the students in second class", "second"),
+            ("get the students in 2nd class", "2nd"),
+        )
+
+        for query, class_name in queries:
+            with self.subTest(query=query):
+                result = classify_query_node({"query": query})
+
+                self.assertEqual(
+                    result["classification"].intent,
+                    "students_by_class",
+                )
+                self.assertEqual(
+                    result["student_search_filters"]["class_name"],
+                    class_name,
+                )
+
+    def test_generic_phrase_before_class_is_not_used_as_student_name(self):
+        result = classify_query_node({
+            "query": "get the student they have in Class 2",
+        })
+
+        self.assertEqual(
+            result["student_search_filters"],
+            {"class_name": "2"},
+        )
+        self.assertEqual(
+            result["classification"].intent,
+            "students_by_class",
+        )
+
+    def test_class_name_normalization_matches_numeric_and_word_aliases(self):
+        equivalent_names = (
+            "Class 2",
+            "Class2",
+            "2 class",
+            "2nd class",
+            "two class",
+            "second class",
+        )
+
+        self.assertEqual(
+            {normalize_class_name(name) for name in equivalent_names},
+            {"2"},
         )
 
     def test_all_student_info_for_a_class_is_not_treated_as_a_name(self):
@@ -217,7 +310,11 @@ class StudentRosterTests(unittest.TestCase):
         self.assertIn("First name: Aarav", result["final_answer"])
         self.assertIn("Last name: Sharma", result["final_answer"])
         self.assertIn("Age: 12", result["final_answer"])
-        self.assertIn("Class: 5", result["final_answer"])
+        self.assertNotIn("Class:", result["final_answer"])
+        self.assertNotIn(
+            "class_name",
+            result["source_results"][0]["data"][0],
+        )
         self.assertIn("Email: not-for-roster@example.test", result["final_answer"])
 
     def test_graph_returns_active_branch_information(self):
@@ -629,13 +726,13 @@ class StudentRosterTests(unittest.TestCase):
     def test_graph_lists_all_students_for_the_reported_class_query(self):
         db = Mock()
         branch = SimpleNamespace(id=3, branch_name="North Campus")
-        school_class = SimpleNamespace(id=3, class_name="Class 2")
+        school_class = SimpleNamespace(id=3, class_name="2nd class")
         student = SimpleNamespace(
             student_id=11,
             first_name="Rahul",
             last_name="Sharma",
             age=9,
-            class_name="Class 2",
+            class_name="2nd class",
             email=None,
             created_at=None,
         )
@@ -643,7 +740,7 @@ class StudentRosterTests(unittest.TestCase):
         async def run_graph():
             return await agent_graph.ainvoke(
                 {
-                    "query": "get the all student this are in class2",
+                    "query": "get the student they have in Class 2",
                     "conversation_id": "student-class-roster-query-test",
                     "branch_id": 3,
                     "source_results": [],
@@ -673,7 +770,7 @@ class StudentRosterTests(unittest.TestCase):
 
         fetch_students.assert_called_once_with(
             db=db,
-            class_name="Class 2",
+            class_name="2nd class",
             branch_id=3,
             trace_id="student-class-roster-query-test",
         )
@@ -681,7 +778,7 @@ class StudentRosterTests(unittest.TestCase):
             result["classification"].intent,
             "students_by_class",
         )
-        self.assertIn("Students in Class 2 (1)", result["final_answer"])
+        self.assertIn("Students in 2nd class (1)", result["final_answer"])
         self.assertIn("Rahul", result["final_answer"])
 
     def test_graph_counts_students_by_class(self):

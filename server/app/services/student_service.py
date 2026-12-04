@@ -2,7 +2,7 @@
 import logging
 
 from sqlalchemy import and_, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 from app.database import connection as database_connection
 
 from app.models.student import Student
@@ -29,6 +29,15 @@ def get_all_students(
     try:
         stmt = (
             select(Student)
+            .options(load_only(
+                Student.student_id,
+                Student.first_name,
+                Student.last_name,
+                Student.age,
+                Student.email,
+                Student.created_at,
+                raiseload=True,
+            ))
             .join(
                 StudentBranchMapping,
                 Student.student_id == StudentBranchMapping.student_id

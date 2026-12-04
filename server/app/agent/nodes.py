@@ -7,9 +7,32 @@ import time
 
 from app.schemas.routing import QueryClassification
 from app.agent.state import AgentState
+from app.agent.class_names import CLASS_NUMBER_PATTERN
 from app.services.ai_models import get_chat_model
 
 logger = logging.getLogger(__name__)
+
+_NON_NAME_CLASS_SCOPE_WORDS = {
+    "all",
+    "are",
+    "every",
+    "from",
+    "has",
+    "have",
+    "in",
+    "is",
+    "pupil",
+    "pupils",
+    "student",
+    "students",
+    "the",
+    "there",
+    "these",
+    "they",
+    "this",
+    "we",
+    "you",
+}
 
 
 # 3. Classifier prompt
@@ -204,6 +227,8 @@ def extract_class_scoped_student_name(query: str) -> str | None:
             "all pupils",
         }:
             continue
+        if set(candidate.casefold().split()) & _NON_NAME_CLASS_SCOPE_WORDS:
+            continue
         if re.fullmatch(r"[A-Za-z][A-Za-z' -]{0,99}", candidate):
             return candidate
 
@@ -248,13 +273,13 @@ def extract_student_search_filters(
         class_match = re.search(
             r"\b(?:class|grade|standard)\s*"
             r"(?:(?:number|no\.?|is)\s*)?"
-            r"[:=]?\s*([0-9]+(?:st|nd|rd|th)?(?:\s+[A-Za-z])?)\b",
+            rf"[:=]?\s*({CLASS_NUMBER_PATTERN}(?:\s+[A-Za-z])?)\b",
             query,
             re.IGNORECASE,
         )
         if not class_match:
             class_match = re.search(
-                r"\b([0-9]+(?:st|nd|rd|th)?)\s+"
+                rf"\b({CLASS_NUMBER_PATTERN}(?:\s+[A-Za-z])?)\s+"
                 r"(?:class|grade|standard)\b",
                 query,
                 re.IGNORECASE,

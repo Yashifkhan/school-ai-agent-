@@ -1,5 +1,6 @@
 
 from app.agent.state import AgentState
+from app.agent.class_names import normalize_class_name
 from app.tools.llm_knowledge import answer_general_question
 from app.tools.web_search import search_web
 import asyncio
@@ -20,22 +21,6 @@ from app.services.student_service import get_all_students
 from app.services.student_service import search_students as search_student_records
 
 logger = logging.getLogger(__name__)
-
-
-def normalize_class_name(class_name: str) -> str:
-    normalized = re.sub(
-        r"\b(?:class|grade|standard)\b",
-        "",
-        " ".join(class_name.casefold().split()),
-    )
-    normalized = " ".join(normalized.split())
-    numeric_name = re.fullmatch(
-        r"0*(\d+)(?:st|nd|rd|th)?",
-        normalized,
-    )
-    if numeric_name:
-        return str(int(numeric_name.group(1)))
-    return normalized
 
 
 def llm_knowledge_node(state: AgentState):
@@ -490,7 +475,11 @@ def school_db_node(state: AgentState):
                     if part
                 ),
                 "age": student.age,
-                "class_name": student.class_name,
+                **(
+                    {"class_name": student.class_name}
+                    if action != "student_list"
+                    else {}
+                ),
                 "email": student.email,
                 "created_at": (
                     student.created_at.isoformat()

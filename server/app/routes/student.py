@@ -29,7 +29,17 @@ def get_students(
         "Student controller: returning %d student records.",
         len(students),
     )
-    return students
+    return [
+        {
+            "student_id": student.student_id,
+            "first_name": student.first_name,
+            "last_name": student.last_name,
+            "age": student.age,
+            "email": student.email,
+            "created_at": student.created_at,
+        }
+        for student in students
+    ]
 
 
 @router.get("/query")

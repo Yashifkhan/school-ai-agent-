@@ -251,10 +251,11 @@ def response_node(state: AgentState) -> dict:
                     ("First name", student.get("first_name")),
                     ("Last name", student.get("last_name")),
                     ("Age", student.get("age")),
-                    ("Class", student.get("class_name")),
                     ("Email", student.get("email")),
                     ("Created", student.get("created_at")),
                 ]
+                if result.get("action") == "students_by_class":
+                    fields.insert(4, ("Class", student.get("class_name")))
                 roster_lines.append(
                     "\n".join(
                         f"- {label}: {value}"
