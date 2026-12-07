@@ -1,4 +1,4 @@
-# School AI Assistant
+# EduPilot
 
 React, Vite, and Tailwind CSS frontend for the FastAPI chat endpoint.
 
@@ -28,15 +28,22 @@ variables; they are embedded in client-side assets.
 
 ## Chat behavior
 
-The client creates conversations through `POST /api/conversations` and keeps
-each history as `{ conversation_id, conversation_history }`, where history
-entries contain only `role` and `content`. It sends that state to
-`POST /api/chat`, with the current user message last and the branch ID returned
-by `POST /api/login`. The login accepts a branch email/mobile number and
-password; its direct database comparison is temporary and does not issue a
-server-side session/token. The branch ID is stored in `sessionStorage`, so
-this is not an authorization boundary. Use only for local development until
-proper authentication is implemented. The server logs each received chat
-object at INFO level for local debugging. It validates empty input, reports
-API errors, and supports retry. The sidebar's Branch profile modal shows the
+The client loads a branch's saved chats from `GET /api/conversations` and
+creates new chats through `POST /api/conversations`. It sends the current user
+message last to `POST /api/chat`; prior history is restored from PostgreSQL.
+The sidebar search filters loaded chats by title and message contents.
+The composer shows cumulative provider-reported input/output tokens for the
+selected model across chats in the current branch, compared with that model's
+per-request context size. Context size applies independently to each request;
+the cumulative comparison is not a shared provider quota or remaining-context
+measure. Usage is stored in this browser's local storage; cumulative totals
+begin tracking new requests with this feature and are retained when a chat is
+deleted. Older per-chat readings cannot reconstruct past cumulative totals, and
+usage does not sync across browsers.
+The login accepts a branch email/mobile number and password; its direct
+database comparison is temporary and does not issue a server-side
+session/token. The branch ID is stored in `sessionStorage`, so this is not an
+authorization boundary. Use only for local development until proper
+authentication is implemented. The server validates empty input, reports API
+errors, and supports retry. The sidebar's Branch profile modal shows the
 branch details returned at login, excluding the password.

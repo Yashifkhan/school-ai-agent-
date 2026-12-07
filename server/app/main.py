@@ -3,11 +3,10 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Literal
-from uuid import UUID, uuid4
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import Depends, FastAPI, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
 from langgraph.types import Overwrite
@@ -19,8 +18,10 @@ from app.services.ai_models import (
     AIProviderNotConfigured,
     InvalidAISelection,
     get_model_catalog,
+    get_model_context_window_tokens,
     resolve_ai_selection,
 )
+from app.services.token_usage import TokenUsageCollector
 from app.database.connection import (
     connect_database,
     close_database
@@ -28,6 +29,16 @@ from app.database.connection import (
 from app.database.dependencies import get_db
 from app.routes.student import router as student_router
 from app.services.db_function import authenticate_branch
+from app.models.chat import Chat, Message
+from app.services.chat_service import (
+    create_chat,
+    delete_chat,
+    get_chat_with_messages,
+    list_chats_with_messages,
+    rename_chat,
+    save_assistant_message,
+    save_user_message,
+)
 
 logging.basicConfig(level=logging.INFO)
 
@@ -44,7 +55,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="School SaaS AI Agent",
+    title="EduPilot - School Management AI Agent",
     lifespan=lifespan
 )
 app.include_router(student_router)
@@ -58,19 +69,63 @@ class ConversationMessage(BaseModel):
 class ChatRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    conversation_id: UUID
+    conversation_id: int = Field(gt=0)
     conversation_history: list[ConversationMessage] = Field(default_factory=list)
     branch_id: int = Field(gt=0)
     provider: Literal["gemini", "groq"] | None = None
     model: str | None = Field(default=None, min_length=1, max_length=100)
 
 
+class ModelUsageResponse(BaseModel):
+    input_tokens: int
+    output_tokens: int
+    context_tokens: int
+    context_limit_tokens: int
+
+
 class ChatResponse(BaseModel):
     answer: str
+    usage: ModelUsageResponse | None = None
 
 
 class ConversationResponse(BaseModel):
-    conversation_id: UUID
+    conversation_id: str
+    title: str | None
+    created_at: datetime
+    updated_at: datetime
+    messages: list[ConversationMessage]
+
+
+class CreateConversationRequest(BaseModel):
+    branch_id: int = Field(gt=0)
+
+
+class RenameConversationRequest(BaseModel):
+    branch_id: int = Field(gt=0)
+    title: str = Field(min_length=1, max_length=255)
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str) -> str:
+        title = value.strip()
+        if not title:
+            raise ValueError("The title cannot be blank.")
+        if len(title.split()) > 10:
+            raise ValueError("The title must be 10 words or fewer.")
+        return title
+
+
+class ConversationTitleResponse(BaseModel):
+    conversation_id: str
+    title: str
+
+
+class DeleteConversationResponse(BaseModel):
+    deleted: bool
+
+
+class ConversationListResponse(BaseModel):
+    conversations: list[ConversationResponse]
 
 
 class BranchLoginRequest(BaseModel):
@@ -92,14 +147,15 @@ class BranchLoginResponse(BaseModel):
 
 async def run_agent(
     query: str,
-    conversation_id: UUID,
+    conversation_id: str,
     provider: str,
     model: str,
     conversation_history: list[dict[str, str]],
     branch_id: int,
-) -> str:
+) -> tuple[str, dict[str, int] | None]:
     from app.agent.graph import agent_graph
 
+    usage_collector = TokenUsageCollector()
     logger.info(
         "Agent trace [%s]: starting; history_messages=%d",
         conversation_id,
@@ -113,9 +169,12 @@ async def run_agent(
             "conversation_history": conversation_history,
             "provider": provider,
             "model": model,
-            "conversation_id": str(conversation_id),
+            "conversation_id": conversation_id,
             "branch_id": branch_id,
-        }, config={"configurable": {"thread_id": str(conversation_id)}})
+        }, config={
+            "configurable": {"thread_id": str(conversation_id)},
+            "callbacks": [usage_collector],
+        })
         classification = result.get("classification")
         logger.info(
             "Agent trace [%s]: completed; intent=%s, sources=%s",
@@ -143,7 +202,7 @@ async def run_agent(
     if not isinstance(answer, str) or not answer.strip():
         raise RuntimeError("The agent returned no final answer.")
 
-    return answer
+    return answer, usage_collector.summary()
 
 
 @app.get("/health", tags=["health"])
@@ -202,14 +261,108 @@ async def login_branch(
     response_model=ConversationResponse,
     tags=["chat"],
 )
-async def create_conversation() -> ConversationResponse:
-    conversation_id = uuid4()
-    logger.info("Created conversation UUID: %s", conversation_id)
-    return ConversationResponse(conversation_id=conversation_id)
+async def create_conversation(
+    request: CreateConversationRequest,
+    db: Session = Depends(get_db),
+) -> ConversationResponse:
+    chat_record = create_chat(db, request.branch_id)
+    if chat_record is None:
+        raise HTTPException(status_code=404, detail="Branch not found.")
+
+    logger.info("Created chat [%s] for branch [%s].", chat_record.id, request.branch_id)
+    return ConversationResponse(
+        conversation_id=str(chat_record.id),
+        title=chat_record.title,
+        created_at=chat_record.created_at,
+        updated_at=chat_record.updated_at,
+        messages=[],
+    )
+
+
+def serialize_conversation(
+    chat_record: Chat,
+    messages: list[Message],
+) -> ConversationResponse:
+    return ConversationResponse(
+        conversation_id=str(chat_record.id),
+        title=chat_record.title,
+        created_at=chat_record.created_at,
+        updated_at=chat_record.updated_at,
+        messages=[
+            ConversationMessage(role=message.role, content=message.content)
+            for message in messages
+            if message.role in ("user", "assistant")
+        ],
+    )
+
+
+@app.get(
+    "/api/conversations",
+    response_model=ConversationListResponse,
+    tags=["chat"],
+)
+async def get_conversations(
+    branch_id: int = Query(..., gt=0),
+    db: Session = Depends(get_db),
+) -> ConversationListResponse:
+    conversations = list_chats_with_messages(db, branch_id)
+    return ConversationListResponse(
+        conversations=[
+            serialize_conversation(chat_record, messages)
+            for chat_record, messages in conversations
+        ],
+    )
+
+
+@app.patch(
+    "/api/conversations/{conversation_id}",
+    response_model=ConversationTitleResponse,
+    tags=["chat"],
+)
+async def update_conversation_title(
+    conversation_id: int,
+    request: RenameConversationRequest,
+    db: Session = Depends(get_db),
+) -> ConversationTitleResponse:
+    if conversation_id <= 0:
+        raise HTTPException(status_code=422, detail="Invalid conversation ID.")
+
+    chat_record = rename_chat(
+        db,
+        chat_id=conversation_id,
+        branch_id=request.branch_id,
+        title=request.title,
+    )
+    if chat_record is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    return ConversationTitleResponse(
+        conversation_id=str(chat_record.id),
+        title=chat_record.title or "",
+    )
+
+
+@app.delete(
+    "/api/conversations/{conversation_id}",
+    response_model=DeleteConversationResponse,
+    tags=["chat"],
+)
+async def remove_conversation(
+    conversation_id: int,
+    branch_id: int = Query(..., gt=0),
+    db: Session = Depends(get_db),
+) -> DeleteConversationResponse:
+    if conversation_id <= 0:
+        raise HTTPException(status_code=422, detail="Invalid conversation ID.")
+    if not delete_chat(db, conversation_id, branch_id):
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    return DeleteConversationResponse(deleted=True)
 
 
 @app.post("/api/chat", response_model=ChatResponse, tags=["chat"])
-async def chat(request: ChatRequest) -> ChatResponse:
+async def chat(
+    request: ChatRequest,
+    db: Session = Depends(get_db),
+) -> ChatResponse:
     logger.info(
         "Chat trace [%s]: request received; messages=%d",
         request.conversation_id,
@@ -241,6 +394,35 @@ async def chat(request: ChatRequest) -> ChatResponse:
         len(query),
     )
 
+    chat_with_messages = get_chat_with_messages(
+        db,
+        chat_id=request.conversation_id,
+        branch_id=request.branch_id,
+    )
+    if chat_with_messages is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    chat_record, saved_messages = chat_with_messages
+    saved_history = [
+        {"role": message.role, "content": message.content}
+        for message in saved_messages
+        if message.role in ("user", "assistant")
+    ]
+    current_history = [
+        message.model_dump()
+        for message in request.conversation_history
+    ]
+    is_retry_of_pending_message = (
+        bool(saved_messages)
+        and saved_messages[-1].role == "user"
+        and saved_messages[-1].content == query
+        and len(current_history) == len(saved_history)
+        and current_history == saved_history
+    )
+    if is_retry_of_pending_message:
+        conversation_history = saved_history[:-1]
+    else:
+        conversation_history = saved_history
+
     try:
         provider, model = resolve_ai_selection(
             request.provider,
@@ -257,16 +439,26 @@ async def chat(request: ChatRequest) -> ChatResponse:
     except AIProviderNotConfigured as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
 
+    if not is_retry_of_pending_message:
+        try:
+            save_user_message(db, chat_record.id, query)
+        except Exception as error:
+            logger.exception(
+                "Chat trace [%s]: failed to save the user message.",
+                request.conversation_id,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="The user message could not be saved.",
+            ) from error
+
     try:
-        answer = await run_agent(
+        answer, usage = await run_agent(
             query,
-            request.conversation_id,
+            str(request.conversation_id),
             provider,
             model,
-            [
-                message.model_dump()
-                for message in request.conversation_history[:-1]
-            ],
+            conversation_history,
             request.branch_id,
         )
     except Exception as error:
@@ -279,9 +471,28 @@ async def chat(request: ChatRequest) -> ChatResponse:
             detail="The AI agent is temporarily unavailable.",
         ) from error
 
+    try:
+        save_assistant_message(db, chat_record.id, answer)
+    except Exception as error:
+        logger.exception(
+            "Chat trace [%s]: failed to save the conversation exchange.",
+            request.conversation_id,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="The conversation could not be saved.",
+        ) from error
+
     logger.info(
         "Chat trace [%s]: response ready; chars=%d",
         request.conversation_id,
         len(answer),
     )
-    return ChatResponse(answer=answer)
+    if usage is None:
+        usage_response = None
+    else:
+        usage_response = ModelUsageResponse(
+            **usage,
+            context_limit_tokens=get_model_context_window_tokens(provider, model),
+        )
+    return ChatResponse(answer=answer, usage=usage_response)

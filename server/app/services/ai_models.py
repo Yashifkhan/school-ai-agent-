@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 ProviderId = Literal["gemini", "groq"]
+MAX_OUTPUT_TOKENS = 2048
 
 PROVIDER_OPTIONS = {
     "gemini": {
@@ -14,11 +15,31 @@ PROVIDER_OPTIONS = {
         "key_env": "GEMINI_API_KEY",
         "model_env": "GEMINI_MODEL",
         "models": [
-            {"id": "gemini-3.8-flash", "name": "Gemini 3.8 Flash"},
-            {"id": "gemini-3.7-flash", "name": "Gemini 3.7 Flash"},
-            {"id": "gemini-3.1-flash-lite", "name": "Gemini 3.1 Flash Lite"},
-            {"id": "gemini-3.6-flash", "name": "Gemini 3.6 Flash"},
-            {"id": "gemini-3.5-flash-lite", "name": "Gemini 3.5 Flash Lite"},
+            {
+                "id": "gemini-3.8-flash",
+                "name": "Gemini 3.8 Flash",
+                "context_window_tokens": 1_048_576,
+            },
+            {
+                "id": "gemini-3.7-flash",
+                "name": "Gemini 3.7 Flash",
+                "context_window_tokens": 1_048_576,
+            },
+            {
+                "id": "gemini-3.1-flash-lite",
+                "name": "Gemini 3.1 Flash Lite",
+                "context_window_tokens": 1_048_576,
+            },
+            {
+                "id": "gemini-3.6-flash",
+                "name": "Gemini 3.6 Flash",
+                "context_window_tokens": 1_048_576,
+            },
+            {
+                "id": "gemini-3.5-flash-lite",
+                "name": "Gemini 3.5 Flash Lite",
+                "context_window_tokens": 1_048_576,
+            },
         ],
     },
     "groq": {
@@ -26,9 +47,21 @@ PROVIDER_OPTIONS = {
         "key_env": "GROQ_API_KEY",
         "model_env": "GROQ_MODEL",
         "models": [
-            {"id": "allam-2-7b", "name": "Allam 2 7B"},
-            {"id": "openai/gpt-oss-20b", "name": "OpenAI GPT OSS 20B"},
-            {"id": "openai/gpt-oss-120b", "name": "OpenAI GPT OSS 120B"},
+            {
+                "id": "allam-2-7b",
+                "name": "Allam 2 7B",
+                "context_window_tokens": 4_096,
+            },
+            {
+                "id": "openai/gpt-oss-20b",
+                "name": "OpenAI GPT OSS 20B",
+                "context_window_tokens": 131_072,
+            },
+            {
+                "id": "openai/gpt-oss-120b",
+                "name": "OpenAI GPT OSS 120B",
+                "context_window_tokens": 131_072,
+            },
             {
                 "id": "openai/gpt-oss-safeguard-20b",
                 "name": "OpenAI GPT OSS Safeguard 20B",
@@ -38,6 +71,7 @@ PROVIDER_OPTIONS = {
                 "name": "Llama Prompt Guard 2 86M",
                 "selectable": False,
                 "reason": "Safety classifier",
+                "context_window_tokens": 512,
             },
             {
                 "id": "whisper-large-v3-turbo",
@@ -137,6 +171,18 @@ def get_chat_model(provider: str, model: str | None = None):
     return _get_chat_model(selected_provider, selected_model)
 
 
+def get_model_context_window_tokens(provider: str, model: str) -> int:
+    for option in PROVIDER_OPTIONS[provider]["models"]:
+        if option["id"] == model:
+            context_window_tokens = option.get("context_window_tokens")
+            if isinstance(context_window_tokens, int):
+                return context_window_tokens
+            break
+    raise InvalidAISelection(
+        f"No context window is configured for model '{model}'."
+    )
+
+
 @lru_cache(maxsize=16)
 def _get_chat_model(provider: ProviderId, model: str):
     if provider == "gemini":
@@ -145,6 +191,7 @@ def _get_chat_model(provider: ProviderId, model: str):
         return ChatGoogleGenerativeAI(
             model=model,
             google_api_key=os.environ["GEMINI_API_KEY"],
+            max_output_tokens=MAX_OUTPUT_TOKENS,
             timeout=20,
             max_retries=1,
         )
@@ -154,6 +201,7 @@ def _get_chat_model(provider: ProviderId, model: str):
     return ChatGroq(
         model=model,
         api_key=os.environ["GROQ_API_KEY"],
+        max_tokens=MAX_OUTPUT_TOKENS,
         timeout=20,
         max_retries=1,
     )

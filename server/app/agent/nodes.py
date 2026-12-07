@@ -5,6 +5,8 @@ import logging
 import re
 import time
 
+from langchain_core.runnables import RunnableConfig
+
 from app.schemas.routing import QueryClassification
 from app.agent.state import AgentState
 from app.agent.class_names import CLASS_NUMBER_PATTERN
@@ -37,7 +39,8 @@ _NON_NAME_CLASS_SCOPE_WORDS = {
 
 # 3. Classifier prompt
 CLASSIFIER_PROMPT = """
-You are a query classifier for a School SaaS AI Agent.
+You are the query classifier for EduPilot, an AI agent that helps users with
+school management queries.
 
 Available sources:
 
@@ -50,6 +53,8 @@ Select one or multiple sources when necessary. Always select at least one
 source unless clarification is genuinely required. Route greetings, thanks,
 and general conversational messages to llm_knowledge. Ask for clarification
 when required information is missing. Do not answer the user's question.
+Route questions asking who built, created, or founded EduPilot or you to
+llm_knowledge.
 Requests to list students or search student records by name, age, class, or
 email must use school_db. Requests to list students in a class or count
 students in a class must use school_db. Requests to list or count classes for
@@ -316,6 +321,7 @@ def classify_query(
     provider: str = "gemini",
     model: str | None = None,
     conversation_history: list[dict[str, str]] | None = None,
+    config: RunnableConfig | None = None,
 ) -> QueryClassification:
 
     messages = [("system", CLASSIFIER_PROMPT)]
@@ -336,7 +342,10 @@ def classify_query(
 
     started_at = time.perf_counter()
     try:
-        result = structured_llm.invoke(messages)
+        if config is None:
+            result = structured_llm.invoke(messages)
+        else:
+            result = structured_llm.invoke(messages, config=config)
     finally:
         logger.info(
             "Query classification call took %.2fs",
@@ -347,7 +356,10 @@ def classify_query(
 
 
 # 2. LangGraph classifier node
-def classify_query_node(state: AgentState):
+def classify_query_node(
+    state: AgentState,
+    config: RunnableConfig | None = None,
+):
 
     query = state["query"]
     search_filters = extract_student_search_filters(query)
@@ -463,6 +475,7 @@ def classify_query_node(state: AgentState):
         state.get("provider", "gemini"),
         state.get("model"),
         state.get("conversation_history", []),
+        config,
     )
 
     return {

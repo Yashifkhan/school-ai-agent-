@@ -1,14 +1,20 @@
 import asyncio
 import os
+import sys
+from types import ModuleType
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from app.agent.response_node import response_node
+from app.agent.nodes import classify_query
 from app.main import ChatRequest, chat
 from app.services.ai_models import (
     AIProviderNotConfigured,
     InvalidAISelection,
+    MAX_OUTPUT_TOKENS,
+    _get_chat_model,
     get_model_catalog,
+    get_model_context_window_tokens,
     resolve_ai_selection,
 )
 
@@ -94,25 +100,120 @@ class AIModelSelectionTests(unittest.TestCase):
             with self.assertRaises(AIProviderNotConfigured):
                 resolve_ai_selection("gemini", "gemini-3.5-flash-lite")
 
+    def test_selected_model_context_limits_are_available(self):
+        self.assertEqual(
+            get_model_context_window_tokens("gemini", "gemini-3.8-flash"),
+            1_048_576,
+        )
+        self.assertEqual(
+            get_model_context_window_tokens("groq", "openai/gpt-oss-20b"),
+            131_072,
+        )
+
+    def test_model_factory_applies_output_cap_for_each_provider(self):
+        google_module = ModuleType("langchain_google_genai")
+        google_model = Mock()
+        google_module.ChatGoogleGenerativeAI = google_model
+        groq_module = ModuleType("langchain_groq")
+        groq_model = Mock()
+        groq_module.ChatGroq = groq_model
+        _get_chat_model.cache_clear()
+        self.addCleanup(_get_chat_model.cache_clear)
+
+        with (
+            patch.dict(sys.modules, {"langchain_google_genai": google_module}),
+            patch.dict(os.environ, {"GEMINI_API_KEY": "gemini-key"}),
+        ):
+            _get_chat_model("gemini", "gemini-3.8-flash")
+        google_model.assert_called_once_with(
+            model="gemini-3.8-flash",
+            google_api_key="gemini-key",
+            max_output_tokens=MAX_OUTPUT_TOKENS,
+            timeout=20,
+            max_retries=1,
+        )
+
+        with (
+            patch.dict(sys.modules, {"langchain_groq": groq_module}),
+            patch.dict(os.environ, {"GROQ_API_KEY": "groq-key"}),
+        ):
+            _get_chat_model("groq", "openai/gpt-oss-20b")
+        groq_model.assert_called_once_with(
+            model="openai/gpt-oss-20b",
+            api_key="groq-key",
+            max_tokens=MAX_OUTPUT_TOKENS,
+            timeout=20,
+            max_retries=1,
+        )
+
+    def test_classifier_passes_runtime_callbacks_to_model(self):
+        config = {"callbacks": [Mock()]}
+        model = Mock()
+        structured_model = Mock()
+        structured_model.invoke.return_value = Mock()
+        model.with_structured_output.return_value = structured_model
+
+        with patch("app.agent.nodes.get_chat_model", return_value=model):
+            classify_query("What is EduPilot?", config=config)
+
+        self.assertIs(
+            structured_model.invoke.call_args.kwargs["config"],
+            config,
+        )
+
+    def test_response_node_passes_runtime_callbacks_to_model(self):
+        config = {"callbacks": [Mock()]}
+        model = Mock()
+        model.invoke.return_value = Mock(content="Answer.")
+        state = {
+            "query": "What do these records mean?",
+            "source_results": [{
+                "source": "vector_db",
+                "status": "success",
+                "content": "Relevant context.",
+            }],
+        }
+
+        with patch("app.agent.response_node.get_chat_model", return_value=model):
+            response_node(state, config=config)
+
+        self.assertIs(model.invoke.call_args.kwargs["config"], config)
+
     def test_chat_passes_validated_selection_to_agent(self):
-        run_agent = AsyncMock(return_value="Hello!")
+        run_agent = AsyncMock(return_value=("Hello!", None))
         request = ChatRequest(
-            query="Hi",
+            conversation_id=12,
+            branch_id=2,
+            conversation_history=[{"role": "user", "content": "Hi"}],
             provider="groq",
             model="openai/gpt-oss-120b",
         )
+        chat_record = Mock(id=12)
 
         with (
             patch("app.main.resolve_ai_selection", return_value=(
                 "groq",
                 "openai/gpt-oss-120b",
             )),
+            patch(
+                "app.main.get_chat_with_messages",
+                return_value=(chat_record, []),
+            ),
+            patch("app.main.save_user_message"),
+            patch("app.main.save_assistant_message"),
             patch("app.main.run_agent", run_agent),
         ):
-            response = asyncio.run(chat(request))
+            response = asyncio.run(chat(request, Mock()))
 
         self.assertEqual(response.answer, "Hello!")
-        run_agent.assert_awaited_once_with("Hi", "groq", "openai/gpt-oss-120b")
+        run_agent.assert_awaited_once_with(
+            "Hi",
+            "12",
+            "groq",
+            "openai/gpt-oss-120b",
+            [],
+            2,
+        )
 
     def test_response_generation_errors_are_not_returned_as_success(self):
         model = Mock()

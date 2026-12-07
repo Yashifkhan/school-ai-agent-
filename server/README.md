@@ -1,4 +1,4 @@
-# School SaaS AI Agent API
+# EduPilot API
 
 FastAPI exposes the existing LangGraph agent to the client. The graph classifies
 each question, routes it to the relevant knowledge source(s), and generates a
@@ -28,25 +28,39 @@ Interactive API documentation is available at `http://127.0.0.1:8000/docs`.
 - `GET /health` — reports API liveness and available provider/model choices.
 - `POST /api/login` — checks a branch email/mobile number and password, then
   returns the branch's non-password profile fields.
-- `POST /api/conversations` — creates an in-memory conversation UUID.
+- `POST /api/conversations` — creates a branch-scoped chat in the database.
+- `GET /api/conversations?branch_id=<id>` — lists that branch's chats and
+  their messages, newest activity first.
+- `PATCH /api/conversations/{conversation_id}` — renames a branch chat (up to
+  10 words).
+- `DELETE /api/conversations/{conversation_id}?branch_id=<id>` — deletes a
+  branch chat and its messages.
 - `POST /api/chat` — runs a question through the agent.
 
-Each chat request includes the `conversation_id` returned when a conversation
-is created. LangGraph uses this ID as its `thread_id`, with an in-memory
-checkpointer; conversation state is not stored in a database and is cleared
-when the server process restarts.
+The `chats` and `messages` tables must exist in PostgreSQL using the supplied
+schema. Creating a chat requires a `branch_id`; its database-generated numeric
+ID is returned as `conversation_id` and used to scope all subsequent requests.
+The server saves the user message before calling the agent and saves the
+assistant response when available. It assigns increasing sequence numbers per
+chat and sets the chat title to the first user query (truncated to 255
+characters). Chat history survives server restarts.
 
-`POST /api/chat` uses `conversation_id` and `conversation_history` as its
-conversation state. Put the current user message last; the API derives the
-query from that message. After receiving the answer, append it as an assistant
-message before sending the next turn. `provider` and `model` remain optional
-AI selection fields.
+`POST /api/conversations` request:
+
+```json
+{"branch_id": 2}
+```
+
+`POST /api/chat` still requires the current user message last in
+`conversation_history`. The server loads prior messages from the database, so
+the submitted history is not used as the persisted source of truth.
+`provider` and `model` remain optional AI selection fields.
 
 Example request:
 
 ```json
 {
-  "conversation_id": "f1a8b86c-f129-4f3e-b9e0-625f1157e94f",
+  "conversation_id": "42",
   "branch_id": 2,
   "conversation_history": [
     {"role": "user", "content": "I need help with student registration."},
@@ -62,9 +76,21 @@ Example response:
 
 ```json
 {
-  "answer": "..."
+  "answer": "...",
+  "usage": {
+    "input_tokens": 420,
+    "output_tokens": 80,
+    "context_tokens": 500,
+    "context_limit_tokens": 1048576
+  }
 }
 ```
+
+`usage.context_tokens` is the peak input-plus-output context size reported by
+the provider for an individual model call during this agent run.
+`input_tokens` and `output_tokens` total the provider-reported usage across
+the agent's model calls. The agent caps each model response at 2,048 output
+tokens.
 
 The health response includes `ai_provider`, `ai_model`, and `ai_configured`
 for the default selection, along with a `providers` catalog. Providers without

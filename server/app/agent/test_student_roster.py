@@ -946,7 +946,7 @@ class StudentRosterTests(unittest.TestCase):
         ):
             answer = asyncio.run(run_chat_agent())
 
-        self.assertEqual(answer, "Students")
+        self.assertEqual(answer, ("Students", None))
         state = graph.ainvoke.await_args.args[0]
         self.assertNotIn("tenant_id", state)
         self.assertEqual(state["branch_id"], 2)

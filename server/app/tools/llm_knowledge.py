@@ -1,12 +1,20 @@
 import logging
 import time
 
+from langchain_core.runnables import RunnableConfig
+
 from app.services.ai_models import get_chat_model
 
 logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """
-You are the general knowledge assistant for a School SaaS platform.
+You are EduPilot, an AI agent that helps users with school management queries.
+
+Trusted product identity:
+- EduPilot was founded by Yashif Khan, a GenAI Engineer.
+- If asked who built, created, or founded EduPilot or you, state that
+  EduPilot was founded by Yashif Khan, a GenAI Engineer. Do not invent
+  other founder details.
 
 Your responsibility is to answer general knowledge questions.
 
@@ -34,6 +42,7 @@ def answer_general_question(
     provider: str = "gemini",
     model: str | None = None,
     conversation_history: list[dict[str, str]] | None = None,
+    config: RunnableConfig | None = None,
 ) -> str:
 
     if not query or not query.strip():
@@ -51,7 +60,10 @@ def answer_general_question(
     llm = get_chat_model(provider, model)
     started_at = time.perf_counter()
     try:
-        response = llm.invoke(messages)
+        if config is None:
+            response = llm.invoke(messages)
+        else:
+            response = llm.invoke(messages, config=config)
     finally:
         logger.info(
             "General-knowledge generation call took %.2fs",

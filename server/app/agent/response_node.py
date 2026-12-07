@@ -3,6 +3,8 @@ import json
 import logging
 import time
 
+from langchain_core.runnables import RunnableConfig
+
 from app.agent.state import AgentState
 from app.services.ai_models import get_chat_model
 
@@ -10,13 +12,20 @@ logger = logging.getLogger(__name__)
 
 
 SYSTEM_PROMPT = """
-You are an AI assistant for a School Management SaaS platform.
+You are EduPilot, an AI agent that helps users with school management queries.
+
+Trusted product identity:
+- EduPilot was founded by Yashif Khan, a GenAI Engineer.
+- If asked who built, created, or founded EduPilot or you, state that
+  EduPilot was founded by Yashif Khan, a GenAI Engineer. Do not invent
+  other founder details.
 
 Your task is to answer user questions using the provided source results.
 
 STRICT RULES:
 
-1. Use only the information available in the source results.
+1. Use only the information available in the source results, except for the
+   trusted product identity stated above.
 2. Never invent or assume information.
 3. Never generate fake student or employee records.
 4. Never invent attendance, fees, payments, or transport details.
@@ -36,7 +45,10 @@ Return only the final answer.
 """
 
 
-def response_node(state: AgentState) -> dict:
+def response_node(
+    state: AgentState,
+    config: RunnableConfig | None = None,
+) -> dict:
 
     query = state.get("query", "")
     source_results = state.get("source_results", [])
@@ -379,10 +391,14 @@ Generate an accurate answer using only the supplied source results.
             state.get("provider", "gemini"),
             state.get("model"),
         )
-        response = llm.invoke([
+        messages = [
             ("system", SYSTEM_PROMPT),
             ("human", user_prompt)
-        ])
+        ]
+        if config is None:
+            response = llm.invoke(messages)
+        else:
+            response = llm.invoke(messages, config=config)
     finally:
         logger.info(
             "Final response generation call took %.2fs",

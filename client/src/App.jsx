@@ -7,6 +7,8 @@ const CONVERSATIONS_ENDPOINT = `${API_BASE_URL}/api/conversations`
 const HEALTH_ENDPOINT = `${API_BASE_URL}/health`
 const BRANCH_LOGIN_ENDPOINT = `${API_BASE_URL}/api/login`
 const BRANCH_PROFILE_STORAGE_KEY = 'aster-branch-profile'
+const MODEL_USAGE_STORAGE_KEY = 'edupilot-model-usage-v1'
+const MODEL_USAGE_TOTALS_STORAGE_KEY = 'edupilot-model-usage-totals-v1'
 
 
 
@@ -93,8 +95,10 @@ function Icon({ name, size = 18, className = '' }) {
     plus: <><path d="M12 5v14M5 12h14" /></>,
     profile: <><circle cx="12" cy="8" r="4" /><path d="M5 21a7 7 0 0 1 14 0" /></>,
     route: <><circle cx="6" cy="6" r="2.5" /><circle cx="18" cy="18" r="2.5" /><path d="M8.5 6H14a4 4 0 0 1 0 8h-4a4 4 0 0 0 0 8h5.5" /></>,
+    search: <><circle cx="10.8" cy="10.8" r="6.3" /><path d="m16 16 4 4" /></>,
     send: <><path d="m21 3-7.5 18-3.8-7.7L2 9.5 21 3Z" /><path d="M9.7 13.3 14 9" /></>,
     sparkles: <><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3Z" /><path d="m19 14 1.1 2.9L23 18l-2.9 1.1L19 22l-1.1-2.9L15 18l2.9-1.1L19 14Z" /></>,
+    more: <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
     retry: <><path d="M20 7v5h-5" /><path d="M4.9 9A7.5 7.5 0 0 1 18 6l2 6" /><path d="M4 17v-5h5" /><path d="M19.1 15A7.5 7.5 0 0 1 6 18l-2-6" /></>,
     moon: <><path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z" /></>,
     sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42" /></>,
@@ -107,8 +111,84 @@ function createMessageId() {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
 }
 
-async function createConversation() {
-  const response = await fetch(CONVERSATIONS_ENDPOINT, { method: 'POST' })
+function capitalizeFirstLetter(value) {
+  return value.charAt(0).toLocaleUpperCase() + value.slice(1)
+}
+
+function getStoredModelUsage() {
+  const storedUsage = localStorage.getItem(MODEL_USAGE_STORAGE_KEY)
+  if (!storedUsage) return {}
+
+  try {
+    const usage = JSON.parse(storedUsage)
+    if (usage && typeof usage === 'object' && !Array.isArray(usage)) return usage
+    console.error('[model usage] Stored usage has an invalid shape.')
+    return {}
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    console.error('[model usage] Stored usage is not valid JSON.', error)
+    return {}
+  }
+}
+
+function getStoredModelUsageTotals() {
+  const storedTotals = localStorage.getItem(MODEL_USAGE_TOTALS_STORAGE_KEY)
+  if (!storedTotals) return {}
+
+  try {
+    const totals = JSON.parse(storedTotals)
+    if (!totals || typeof totals !== 'object' || Array.isArray(totals)) {
+      console.error('[model usage] Stored totals have an invalid shape.')
+      return {}
+    }
+
+    return Object.fromEntries(
+      Object.entries(totals).filter(([, usage]) => (
+        usage
+        && typeof usage === 'object'
+        && Number.isSafeInteger(usage.inputTokens)
+        && usage.inputTokens >= 0
+        && Number.isSafeInteger(usage.outputTokens)
+        && usage.outputTokens >= 0
+      )),
+    )
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    console.error('[model usage] Stored totals are not valid JSON.', error)
+    return {}
+  }
+}
+
+function parseModelUsage(usage) {
+  if (!usage || typeof usage !== 'object') return null
+  const {
+    input_tokens: inputTokens,
+    output_tokens: outputTokens,
+    context_tokens: contextTokens,
+    context_limit_tokens: contextLimitTokens,
+  } = usage
+  if (
+    ![inputTokens, outputTokens, contextTokens, contextLimitTokens]
+      .every((value) => Number.isSafeInteger(value) && value >= 0)
+    || contextLimitTokens === 0
+  ) {
+    return null
+  }
+  return {
+    inputTokens,
+    outputTokens,
+    contextTokens,
+    contextLimitTokens,
+    recordedAt: Date.now(),
+  }
+}
+
+async function createConversation(branchId) {
+  const response = await fetch(CONVERSATIONS_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ branch_id: branchId }),
+  })
   const result = await response.json().catch(() => ({}))
   if (!response.ok || typeof result.conversation_id !== 'string') {
     throw new Error(result.detail || 'Could not start a new conversation.')
@@ -117,9 +197,38 @@ async function createConversation() {
   return {
     conversation_id: result.conversation_id,
     conversation_history: [],
-    title: 'New conversation',
+    title: result.title || '',
     messages: [],
   }
+}
+
+async function listConversations(branchId) {
+  const response = await fetch(
+    `${CONVERSATIONS_ENDPOINT}?branch_id=${encodeURIComponent(branchId)}`,
+  )
+  const result = await response.json().catch(() => ({}))
+  if (!response.ok || !Array.isArray(result.conversations)) {
+    throw new Error(result.detail || 'Could not load conversation history.')
+  }
+
+  return result.conversations.map((conversation) => {
+    const savedMessages = Array.isArray(conversation.messages)
+      ? conversation.messages
+      : []
+    const messages = savedMessages.map((message) => ({
+      id: createMessageId(),
+      role: message.role,
+      content: message.content,
+      status: 'complete',
+    }))
+
+    return {
+      conversation_id: conversation.conversation_id,
+      title: conversation.title || '',
+      messages,
+      conversation_history: messages.map(({ role, content }) => ({ role, content })),
+    }
+  })
 }
 
 function getModelSelection(catalog, currentSelection = {}) {
@@ -157,10 +266,20 @@ function ChatApp() {
   const [isProfileOpen, setIsProfileOpen] = useState(false)
   const [conversations, setConversations] = useState([])
   const [activeConversationId, setActiveConversationId] = useState(null)
+  const [conversationSearch, setConversationSearch] = useState('')
+  const [modelUsageByChat, setModelUsageByChat] = useState(getStoredModelUsage)
+  const [modelUsageTotals, setModelUsageTotals] = useState(
+    getStoredModelUsageTotals,
+  )
   const [draft, setDraft] = useState('')
   const [isSending, setIsSending] = useState(false)
   const [isCreatingConversation, setIsCreatingConversation] = useState(false)
   const [conversationError, setConversationError] = useState('')
+  const [conversationActionError, setConversationActionError] = useState('')
+  const [openConversationMenuId, setOpenConversationMenuId] = useState(null)
+  const [editingConversationId, setEditingConversationId] = useState(null)
+  const [chatTitleDraft, setChatTitleDraft] = useState('')
+  const [isUpdatingConversation, setIsUpdatingConversation] = useState(false)
   const [apiStatus, setApiStatus] = useState('checking')
   const [modelProviders, setModelProviders] = useState([])
   const [modelSelection, setModelSelection] = useState({ provider: 'gemini', model: '' })
@@ -188,9 +307,32 @@ function ChatApp() {
     localStorage.setItem('aster-theme', theme)
   }, [theme])
 
+  useEffect(() => {
+    localStorage.setItem(MODEL_USAGE_STORAGE_KEY, JSON.stringify(modelUsageByChat))
+  }, [modelUsageByChat])
+
+  useEffect(() => {
+    localStorage.setItem(
+      MODEL_USAGE_TOTALS_STORAGE_KEY,
+      JSON.stringify(modelUsageTotals),
+    )
+  }, [modelUsageTotals])
+
   const activeConversation = conversations.find(
     (conversation) => conversation.conversation_id === activeConversationId,
   )
+  const normalizedConversationSearch = conversationSearch.trim().toLocaleLowerCase()
+  const filteredConversations = conversations.filter((conversation) => {
+    const title = typeof conversation.title === 'string' ? conversation.title : ''
+    if (!normalizedConversationSearch) return Boolean(title)
+
+    const messageContent = (conversation.messages ?? [])
+      .map((message) => message.content)
+      .filter((content) => typeof content === 'string')
+    return [title, ...messageContent].some((content) => (
+      content.toLocaleLowerCase().includes(normalizedConversationSearch)
+    ))
+  })
   const messages = activeConversation?.messages ?? EMPTY_MESSAGES
 
   const checkApi = useCallback(async () => {
@@ -210,17 +352,19 @@ function ChatApp() {
   useEffect(() => {
     let active = true
     if (!initialConversationPromiseRef.current) {
-      initialConversationPromiseRef.current = createConversation()
+      initialConversationPromiseRef.current = (async () => {
+        const savedConversations = await listConversations(branchId)
+        if (savedConversations.length) return savedConversations
+        return [await createConversation(branchId)]
+      })()
     }
     initialConversationPromiseRef.current
-      .then((conversation) => {
+      .then((loadedConversations) => {
         if (!active) return
-        setConversations((current) => (
-          current.some((item) => item.conversation_id === conversation.conversation_id)
-            ? current
-            : [...current, conversation]
+        setConversations((current) => current.length ? current : loadedConversations)
+        setActiveConversationId((current) => (
+          current ?? loadedConversations[0].conversation_id
         ))
-        setActiveConversationId((current) => current ?? conversation.conversation_id)
       })
       .catch((error) => {
         if (!active) return
@@ -244,7 +388,7 @@ function ChatApp() {
     return () => {
       active = false
     }
-  }, [checkApi])
+  }, [branchId, checkApi])
 
   useEffect(() => {
     const chatArea = chatAreaRef.current
@@ -270,6 +414,36 @@ function ChatApp() {
     (provider) => provider.id === modelSelection.provider,
   )
   const selectedModels = selectedProvider?.models ?? []
+  const selectedModelInfo = selectedModels.find(
+    (item) => item.id === modelSelection.model,
+  )
+  const selectedModelUsageKey = `${modelSelection.provider}:${modelSelection.model}`
+  const selectedModelUsage = activeConversationId
+    ? modelUsageByChat[activeConversationId]?.[selectedModelUsageKey]
+    : null
+  const branchModelUsageKey = `${branchId}:${selectedModelUsageKey}`
+  const selectedModelAllChatsUsage = modelUsageTotals[branchModelUsageKey]
+    ?? { inputTokens: 0, outputTokens: 0 }
+  const selectedModelAllChatsTokens = (
+    selectedModelAllChatsUsage.inputTokens
+    + selectedModelAllChatsUsage.outputTokens
+  )
+  const contextLimitTokens = selectedModelInfo?.context_window_tokens
+    ?? selectedModelUsage?.contextLimitTokens
+  const contextTokensUsed = selectedModelAllChatsTokens
+  const contextUsagePercent = contextLimitTokens
+    ? (contextTokensUsed / contextLimitTokens) * 100
+    : null
+  const contextUsageLabel = contextUsagePercent === null
+    ? 'Token usage unavailable for this model'
+    : `All chats · ${contextTokensUsed.toLocaleString()} / ${
+      contextLimitTokens.toLocaleString()
+    } tokens`
+  const contextUsagePercentageLabel = contextUsagePercent === null
+    ? '--'
+    : `${contextUsagePercent < 1
+      ? contextUsagePercent.toFixed(2)
+      : contextUsagePercent.toFixed(1)}%`
   const selectionReady = Boolean(
     modelCatalogLoaded
     && selectedProvider?.configured
@@ -322,6 +496,30 @@ function ChatApp() {
       }
       if (typeof result.answer !== 'string' || !result.answer.trim()) {
         throw new Error('The assistant returned an empty response. Please try again.')
+      }
+
+      const usage = parseModelUsage(result.usage)
+      if (usage) {
+        const usageKey = `${selection.provider}:${selection.model}`
+        setModelUsageByChat((current) => ({
+          ...current,
+          [conversationId]: {
+            ...current[conversationId],
+            [usageKey]: usage,
+          },
+        }))
+        const totalUsageKey = `${branchId}:${usageKey}`
+        setModelUsageTotals((current) => {
+          const previous = current[totalUsageKey]
+            ?? { inputTokens: 0, outputTokens: 0 }
+          return {
+            ...current,
+            [totalUsageKey]: {
+              inputTokens: previous.inputTokens + usage.inputTokens,
+              outputTokens: previous.outputTokens + usage.outputTokens,
+            },
+          }
+        })
       }
 
       setConversations((current) => current.map((conversation) => (
@@ -377,7 +575,9 @@ function ChatApp() {
       conversation.conversation_id === activeConversationId
         ? {
           ...conversation,
-          title: conversation.messages.length === 0 ? query : conversation.title,
+          title: conversation.messages.length === 0
+            ? query.slice(0, 255)
+            : conversation.title,
           conversation_history: conversationHistory,
           messages: [
             ...conversation.messages,
@@ -423,8 +623,11 @@ function ChatApp() {
     if (isCreatingConversation) return
     setIsCreatingConversation(true)
     setConversationError('')
+    setConversationActionError('')
+    setOpenConversationMenuId(null)
+    setEditingConversationId(null)
     try {
-      const conversation = await createConversation()
+      const conversation = await createConversation(branchId)
       console.info('[chat] Started new chat', {
         conversationId: conversation.conversation_id,
       })
@@ -443,10 +646,102 @@ function ChatApp() {
 
   const selectConversation = (conversationId) => {
     setActiveConversationId(conversationId)
+    setOpenConversationMenuId(null)
+    setEditingConversationId(null)
     setDraft('')
     setConversationError('')
     shouldAutoScrollRef.current = true
     setSidebarOpen(false)
+  }
+
+  const saveConversationTitle = async (event, conversationId) => {
+    event.preventDefault()
+    if (isUpdatingConversation) return
+
+    const title = chatTitleDraft.trim()
+    const wordCount = title ? title.split(/\s+/).length : 0
+    if (!wordCount || wordCount > 10) {
+      setConversationActionError('A chat title must contain 1–10 words.')
+      return
+    }
+
+    setIsUpdatingConversation(true)
+    setConversationActionError('')
+    try {
+      const response = await fetch(
+        `${CONVERSATIONS_ENDPOINT}/${encodeURIComponent(conversationId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ branch_id: branchId, title }),
+        },
+      )
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok || typeof result.title !== 'string') {
+        throw new Error(result.detail || 'Could not rename this chat.')
+      }
+
+      setConversations((current) => current.map((conversation) => (
+        conversation.conversation_id === conversationId
+          ? { ...conversation, title: result.title }
+          : conversation
+      )))
+      setEditingConversationId(null)
+      setOpenConversationMenuId(null)
+    } catch (error) {
+      setConversationActionError(error.message || 'Could not rename this chat.')
+    } finally {
+      setIsUpdatingConversation(false)
+    }
+  }
+
+  const removeConversation = async (conversation) => {
+    if (isUpdatingConversation || isSending) return
+    const confirmed = window.confirm(
+      `Delete "${conversation.title}" and all its messages? This cannot be undone.`,
+    )
+    setOpenConversationMenuId(null)
+    if (!confirmed) return
+
+    setIsUpdatingConversation(true)
+    setConversationActionError('')
+    try {
+      const response = await fetch(
+        `${CONVERSATIONS_ENDPOINT}/${encodeURIComponent(conversation.conversation_id)}`
+          + `?branch_id=${encodeURIComponent(branchId)}`,
+        { method: 'DELETE' },
+      )
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok || result.deleted !== true) {
+        throw new Error(result.detail || 'Could not delete this chat.')
+      }
+
+      const remainingConversations = conversations.filter(
+        (item) => item.conversation_id !== conversation.conversation_id,
+      )
+      setConversations(remainingConversations)
+      setModelUsageByChat((current) => {
+        const next = { ...current }
+        delete next[conversation.conversation_id]
+        return next
+      })
+      setEditingConversationId(null)
+
+      if (activeConversationId === conversation.conversation_id) {
+        if (remainingConversations.length) {
+          setActiveConversationId(remainingConversations[0].conversation_id)
+        } else {
+          setActiveConversationId(null)
+          const replacement = await createConversation(branchId)
+          setConversations([replacement])
+          setActiveConversationId(replacement.conversation_id)
+        }
+      }
+    } catch (error) {
+      setConversationActionError(error.message || 'Could not delete this chat.')
+    } finally {
+      setIsUpdatingConversation(false)
+    }
   }
 
   const handleChatAreaScroll = () => {
@@ -529,8 +824,8 @@ function ChatApp() {
           <div className="brand">
             <div className="brand-mark"><Icon name="sparkles" size={20} /></div>
             <div className="brand-copy">
-              <span className="brand-name">aster</span>
-              <span className="brand-caption">SCHOOL INTELLIGENCE</span>
+              <span className="brand-name">EduPilot</span>
+              <span className="brand-caption">SCHOOL MANAGEMENT AI</span>
             </div>
             <button
               className="icon-button sidebar-close"
@@ -546,44 +841,149 @@ function ChatApp() {
             <div className="workspace-avatar">S</div>
             <div className="workspace-copy">
               <strong>{branchName}</strong>
-              <span>AI operations assistant</span>
+              <span>School management assistant</span>
             </div>
             <span className="workspace-indicator" aria-hidden="true" />
           </div>
 
-          <div className="sidebar-section-label">YOUR SPACE</div>
-          <div className="nav-item nav-item-active" aria-current="page">
-            <Icon name="sparkles" size={17} />
-            <span>AI assistant</span>
-          </div>
+          <div className="sidebar-section-label">RECENT CHATS</div>
           <button
             className="nav-item nav-new-chat"
             onClick={startNewChat}
             disabled={isCreatingConversation}
           >
             <Icon name="plus" size={17} />
-            <span>New conversation</span>
+            <span>New chat</span>
           </button>
+          <label className="conversation-search">
+            <Icon name="search" size={15} />
+            <input
+              type="search"
+              aria-label="Search chats and messages"
+              placeholder="Search chats or messages"
+              value={conversationSearch}
+              onChange={(event) => setConversationSearch(event.target.value)}
+            />
+          </label>
+          {conversationActionError && (
+            <div className="conversation-error" role="alert">
+              {conversationActionError}
+            </div>
+          )}
           <div className="conversation-list" aria-label="Conversations">
-            {conversations.map((conversation) => (
-              <button
-                className={`conversation-list-item ${
+            {filteredConversations.map((conversation) => (
+              <div
+                className={`conversation-list-row ${
                   conversation.conversation_id === activeConversationId
-                    ? 'conversation-list-item-active'
+                    ? 'conversation-list-row-active'
                     : ''
                 }`}
                 key={conversation.conversation_id}
-                onClick={() => selectConversation(conversation.conversation_id)}
-                title={conversation.title}
               >
-                <span>{conversation.title}</span>
-              </button>
+                {editingConversationId === conversation.conversation_id ? (
+                  <form
+                    className="conversation-rename-form"
+                    onSubmit={(event) => saveConversationTitle(
+                      event,
+                      conversation.conversation_id,
+                    )}
+                  >
+                    <input
+                      autoFocus
+                      aria-label="Chat title"
+                      maxLength={255}
+                      value={chatTitleDraft}
+                      onChange={(event) => setChatTitleDraft(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape') setEditingConversationId(null)
+                      }}
+                    />
+                    <span className="conversation-title-limit">
+                      {chatTitleDraft.trim()
+                        ? chatTitleDraft.trim().split(/\s+/).length
+                        : 0}/10 words
+                    </span>
+                    <div className="conversation-rename-actions">
+                      <button
+                        type="button"
+                        onClick={() => setEditingConversationId(null)}
+                        disabled={isUpdatingConversation}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={
+                          isUpdatingConversation
+                          || !chatTitleDraft.trim()
+                          || chatTitleDraft.trim().split(/\s+/).length > 10
+                        }
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <>
+                    <button
+                      className={`conversation-list-item ${
+                        conversation.conversation_id === activeConversationId
+                          ? 'conversation-list-item-active'
+                          : ''
+                      }`}
+                      onClick={() => selectConversation(conversation.conversation_id)}
+                      title={capitalizeFirstLetter(conversation.title)}
+                    >
+                      <span>{capitalizeFirstLetter(conversation.title)}</span>
+                    </button>
+                    <button
+                      className="conversation-menu-button"
+                      aria-label={`Options for ${conversation.title}`}
+                      aria-expanded={openConversationMenuId === conversation.conversation_id}
+                      disabled={isUpdatingConversation || isSending}
+                      onClick={() => setOpenConversationMenuId((current) => (
+                        current === conversation.conversation_id
+                          ? null
+                          : conversation.conversation_id
+                      ))}
+                    >
+                      <Icon name="more" size={17} />
+                    </button>
+                    {openConversationMenuId === conversation.conversation_id && (
+                      <div className="conversation-context-menu" role="menu">
+                        <button
+                          role="menuitem"
+                          onClick={() => {
+                            setChatTitleDraft(conversation.title)
+                            setEditingConversationId(conversation.conversation_id)
+                            setOpenConversationMenuId(null)
+                          }}
+                        >
+                          Rename title
+                        </button>
+                        <button
+                          className="conversation-delete-action"
+                          role="menuitem"
+                          onClick={() => removeConversation(conversation)}
+                        >
+                          Delete chat
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
             ))}
+            {normalizedConversationSearch && !filteredConversations.length && (
+              <p className="conversation-search-empty">
+                No chats or messages match your search.
+              </p>
+            )}
           </div>
 
           <div className="sidebar-divider" />
-          <div className="sidebar-section-label flow-label">AGENT FLOW</div>
-          <div className="flow-list">
+          {/* <div className="sidebar-section-label flow-label">AGENT FLOW</div> */}
+          {/* <div className="flow-list">
             <div className="flow-step">
               <span className="flow-step-icon"><Icon name="sparkles" size={14} /></span>
               <span>Understand intent</span>
@@ -598,7 +998,7 @@ function ChatApp() {
               <span className="flow-step-icon"><Icon name="book" size={14} /></span>
               <span>Ground the response</span>
             </div>
-          </div>
+          </div> */}
 
         </div>
         <div className="sidebar-footer">
@@ -741,7 +1141,7 @@ function ChatApp() {
                   )}
                   <div className="message-body">
                     <div className="message-meta">
-                      <strong>{message.role === 'assistant' ? 'Aster' : 'You'}</strong>
+                      <strong>{message.role === 'assistant' ? 'EduPilot' : 'You'}</strong>
                       {message.role === 'assistant' && message.status === 'complete' && (
                         <span className="answer-label"><Icon name="check" size={12} /> Grounded answer</span>
                       )}
@@ -858,6 +1258,36 @@ function ChatApp() {
                   {isSending ? <span className="button-spinner" /> : <Icon name="send" size={17} />}
                 </button>
               </div>
+            </div>
+            <div className="model-usage">
+              <div className="model-usage-summary">
+                <span>{contextUsageLabel}</span>
+                <strong>{contextUsagePercentageLabel}</strong>
+              </div>
+              <div
+                className="model-usage-track"
+                role="progressbar"
+                aria-label="All-chat token usage compared with the selected model context size"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.min(contextUsagePercent ?? 0, 100)}
+                aria-valuetext={`${contextUsagePercentageLabel} of the model's per-request context size`}
+              >
+                <span
+                  className="model-usage-fill"
+                  style={{ width: `${Math.min(contextUsagePercent ?? 0, 100)}%` }}
+                />
+              </div>
+              {selectedModelUsage && (
+                <span className="model-usage-details">
+                  This chat's latest request · input {selectedModelUsage.inputTokens.toLocaleString()}
+                  {' · '}
+                  output {selectedModelUsage.outputTokens.toLocaleString()}
+                </span>
+              )}
+              {/* <span className="model-usage-total">
+                The context size applies per request; this total is not a provider quota.
+              </span> */}
             </div>
           </form>
           <p className="composer-disclaimer">

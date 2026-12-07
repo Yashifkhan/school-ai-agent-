@@ -8,6 +8,8 @@ import logging
 import re
 import time
 
+from langchain_core.runnables import RunnableConfig
+
 from app.tools.vector_search import search_school_documents
 
 from app.database import connection as database_connection
@@ -23,7 +25,10 @@ from app.services.student_service import search_students as search_student_recor
 logger = logging.getLogger(__name__)
 
 
-def llm_knowledge_node(state: AgentState):
+def llm_knowledge_node(
+    state: AgentState,
+    config: RunnableConfig | None = None,
+):
 
     # 1. Get original user query
     query = state["query"]
@@ -34,6 +39,7 @@ def llm_knowledge_node(state: AgentState):
         state.get("provider", "gemini"),
         state.get("model"),
         state.get("conversation_history", []),
+        config,
     )
 
     # 3. Return result to LangGraph state

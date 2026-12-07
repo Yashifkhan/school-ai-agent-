@@ -61,6 +61,8 @@ class VectorMetadataTests(unittest.TestCase):
         prompt = "\n".join(message[1] for message in messages)
         self.assertNotIn("private-vector-id", prompt)
         self.assertNotIn('"score"', prompt)
+        self.assertIn("You are EduPilot", prompt)
+        self.assertIn("founded by Yashif Khan, a GenAI Engineer", prompt)
         self.assertEqual(
             result["final_answer"],
             "Manage the routes from the transport settings.",
