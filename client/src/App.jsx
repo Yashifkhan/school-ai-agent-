@@ -1044,11 +1044,11 @@ function ChatApp() {
             >
               <Icon name="menu" />
             </button>
-            <div className="breadcrumb">
+            {/* <div className="breadcrumb">
               <span>Workspace</span>
               <span className="breadcrumb-divider">/</span>
               <strong>AI assistant</strong>
-            </div>
+            </div> */}
           </div>
           <div className="topbar-actions">
             <button
@@ -1060,14 +1060,14 @@ function ChatApp() {
               <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={16} />
               <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
             </button>
-            <div
+            {/* <div
               className={`status-pill status-${apiStatus}`}
               role="status"
               aria-label={statusLabel}
             >
               <span className="status-dot" />
               <span>{statusLabel}</span>
-            </div>
+            </div> */}
             <button
               className="new-chat-button"
               onClick={startNewChat}
@@ -1127,10 +1127,10 @@ function ChatApp() {
                 ))}
               </div>
 
-              <div className="privacy-note">
+              {/* <div className="privacy-note">
                 <Icon name="check" size={14} />
                 <span>The agent only answers with information available to it.</span>
-              </div>
+              </div> */}
             </div>
           ) : (
             <div className="conversation" aria-live="polite">

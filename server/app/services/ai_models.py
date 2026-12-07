@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 ProviderId = Literal["gemini", "groq"]
-MAX_OUTPUT_TOKENS = 2048
+MAX_OUTPUT_TOKENS = 1024
 
 PROVIDER_OPTIONS = {
     "gemini": {
