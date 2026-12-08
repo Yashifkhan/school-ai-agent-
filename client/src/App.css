@@ -1071,6 +1071,17 @@ textarea:focus-visible {
   white-space: pre-wrap;
 }
 
+.message-revealing::after {
+  display: inline-block;
+  width: 5px;
+  height: 1em;
+  margin-left: 3px;
+  background: currentColor;
+  content: '';
+  vertical-align: text-bottom;
+  animation: typing-caret 0.8s steps(2, start) infinite;
+}
+
 .user-content {
   border-color: #e2defa;
   border-radius: 12px 3px 12px 12px;
@@ -1394,6 +1405,10 @@ textarea:focus-visible {
 @keyframes message-in {
   from { transform: translateY(5px); opacity: 0; }
   to { transform: translateY(0); opacity: 1; }
+}
+
+@keyframes typing-caret {
+  to { visibility: hidden; }
 }
 
 @keyframes dot-bounce {

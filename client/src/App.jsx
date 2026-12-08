@@ -9,6 +9,7 @@ const BRANCH_LOGIN_ENDPOINT = `${API_BASE_URL}/api/login`
 const BRANCH_PROFILE_STORAGE_KEY = 'aster-branch-profile'
 const MODEL_USAGE_STORAGE_KEY = 'edupilot-model-usage-v1'
 const MODEL_USAGE_TOTALS_STORAGE_KEY = 'edupilot-model-usage-totals-v1'
+const MODEL_SELECTION_STORAGE_KEY = 'edupilot-model-selection-v1'
 
 
 
@@ -159,6 +160,31 @@ function getStoredModelUsageTotals() {
   }
 }
 
+function getStoredModelSelection() {
+  const storedSelection = localStorage.getItem(MODEL_SELECTION_STORAGE_KEY)
+  if (!storedSelection) return { provider: 'gemini', model: '' }
+
+  try {
+    const selection = JSON.parse(storedSelection)
+    if (
+      selection
+      && typeof selection === 'object'
+      && !Array.isArray(selection)
+      && typeof selection.provider === 'string'
+      && typeof selection.model === 'string'
+    ) {
+      return { provider: selection.provider, model: selection.model }
+    }
+
+    console.error('[model selection] Stored selection has an invalid shape.')
+    return { provider: 'gemini', model: '' }
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    console.error('[model selection] Stored selection is not valid JSON.', error)
+    return { provider: 'gemini', model: '' }
+  }
+}
+
 function parseModelUsage(usage) {
   if (!usage || typeof usage !== 'object') return null
   const {
@@ -282,7 +308,7 @@ function ChatApp() {
   const [isUpdatingConversation, setIsUpdatingConversation] = useState(false)
   const [apiStatus, setApiStatus] = useState('checking')
   const [modelProviders, setModelProviders] = useState([])
-  const [modelSelection, setModelSelection] = useState({ provider: 'gemini', model: '' })
+  const [modelSelection, setModelSelection] = useState(getStoredModelSelection)
   const [modelCatalogLoaded, setModelCatalogLoaded] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const textareaRef = useRef(null)
@@ -317,6 +343,13 @@ function ChatApp() {
       JSON.stringify(modelUsageTotals),
     )
   }, [modelUsageTotals])
+
+  useEffect(() => {
+    localStorage.setItem(
+      MODEL_SELECTION_STORAGE_KEY,
+      JSON.stringify(modelSelection),
+    )
+  }, [modelSelection])
 
   const activeConversation = conversations.find(
     (conversation) => conversation.conversation_id === activeConversationId,
@@ -375,7 +408,7 @@ function ChatApp() {
       .then((catalog) => {
         if (!active) return
         setModelProviders(catalog.providers)
-        setModelSelection(getModelSelection(catalog))
+        setModelSelection(getModelSelection(catalog, getStoredModelSelection()))
         setModelCatalogLoaded(true)
         setApiStatus('online')
       })
@@ -460,6 +493,42 @@ function ChatApp() {
     )))
   }, [])
 
+  useEffect(() => {
+    const conversation = conversations.find((item) => (
+      item.messages.some((message) => message.status === 'revealing')
+    ))
+    const message = conversation?.messages.find(
+      (item) => item.status === 'revealing',
+    )
+    if (!conversation || !message) return undefined
+
+    const visibleLength = message.visibleLength ?? 0
+    if (visibleLength >= message.content.length) {
+      updateConversationMessages(conversation.conversation_id, (current) => (
+        current.map((item) => (
+          item.id === message.id
+            ? { ...item, status: 'complete' }
+            : item
+        ))
+      ))
+      return undefined
+    }
+
+    const remaining = message.content.slice(visibleLength)
+    const nextChunk = remaining.match(/^\s*\S+|^\s+/)?.[0] ?? remaining[0]
+    const timeout = setTimeout(() => {
+      updateConversationMessages(conversation.conversation_id, (current) => (
+        current.map((item) => (
+          item.id === message.id && item.status === 'revealing'
+            ? { ...item, visibleLength: visibleLength + nextChunk.length }
+            : item
+        ))
+      ))
+    }, 35)
+
+    return () => clearTimeout(timeout)
+  }, [conversations, updateConversationMessages])
+
   const runAgent = useCallback(async (
     conversationId,
     assistantId,
@@ -532,7 +601,12 @@ function ChatApp() {
             ],
             messages: conversation.messages.map((message) => (
               message.id === assistantId
-                ? { ...message, content: result.answer, status: 'complete' }
+                ? {
+                  ...message,
+                  content: result.answer,
+                  status: 'revealing',
+                  visibleLength: 0,
+                }
                 : message
             )),
           }
@@ -1153,10 +1227,12 @@ function ChatApp() {
                       </div>
                     ) : (
                       <div
-                        className={`message-content ${message.role === 'user' ? 'user-content' : ''}`}
+                        className={`message-content ${message.role === 'user' ? 'user-content' : ''} ${message.status === 'revealing' ? 'message-revealing' : ''}`}
                         role={message.status === 'error' ? 'alert' : undefined}
                       >
-                        {message.content}
+                        {message.status === 'revealing'
+                          ? message.content.slice(0, message.visibleLength ?? 0)
+                          : message.content}
                       </div>
                     )}
                     {message.status === 'error' && (
