@@ -1401,15 +1401,15 @@ function ChatApp() {
             {branchProfile ? (
               <dl className="profile-details">
                 {[
-                  ['Branch ID', branchProfile.branch_id],
+                  // ['Branch ID', branchProfile.branch_id],
                   ['Branch name', branchProfile.branch_name],
                   ['Location', branchProfile.location],
                   ['Outlet ID', branchProfile.outlet_id],
                   ['Email', branchProfile.email],
                   ['Mobile number', branchProfile.mobile_number],
                   ['Status', branchProfile.status],
-                  ['Created at', branchProfile.created_at],
-                  ['Updated at', branchProfile.updated_at],
+                  // ['Created at', branchProfile.created_at],
+                  // ['Updated at', branchProfile.updated_at],
                 ].map(([label, value]) => (
                   <div className="profile-field" key={label}>
                     <dt>{label}</dt>
