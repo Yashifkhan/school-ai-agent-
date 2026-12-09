@@ -21,10 +21,10 @@ The Vite development server proxies `/api` and `/health` to
 `http://127.0.0.1:8000`. Set `VITE_API_PROXY_TARGET` to use a different local
 backend URL.
 
-For deployments where the API is on a different origin, set
-`VITE_API_BASE_URL` at build time. Otherwise, serve the frontend and API behind
-the same origin or a reverse proxy. Do not put credentials in `VITE_*`
-variables; they are embedded in client-side assets.
+Production builds use `VITE_API_BASE_URL` from `.env.production`; override it
+at build time if the API has a different origin. Otherwise, serve the frontend
+and API behind the same origin or a reverse proxy. Do not put credentials in
+`VITE_*` variables; they are embedded in client-side assets.
 
 ## Chat behavior
 
