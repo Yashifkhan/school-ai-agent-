@@ -23,6 +23,25 @@ uvicorn app.main:app --reload
 
 Interactive API documentation is available at `http://127.0.0.1:8000/docs`.
 
+## Deploy on Render
+
+Use `server/` as the service root directory, with this build command:
+
+```bash
+pip install -r requirements.txt
+```
+
+Set the start command to bind to Render's assigned port:
+
+```bash
+uvicorn app.main:app --host 0.0.0.0 --port $PORT
+```
+
+The repository's `.python-version` selects Python 3.13. Configure API keys and
+database credentials as Render environment variables; do not commit `.env`.
+For chat and student-data endpoints, set `IS_DB_CONNECT=true` and provide
+`DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `SUPABASE_PASSWORD`.
+
 ## Endpoints
 
 - `GET /health` — reports API liveness and available provider/model choices.
