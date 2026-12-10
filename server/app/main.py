@@ -59,13 +59,19 @@ app = FastAPI(
     title="EduPilot - School Management AI Agent",
     lifespan=lifespan
 )
+cors_origins = [
+    "https://edupilot-agent.vercel.app",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+cors_origins.extend(
+    origin.strip()
+    for origin in settings.CORS_ALLOWED_ORIGINS.split(",")
+    if origin.strip()
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        origin.strip()
-        for origin in settings.CORS_ALLOWED_ORIGINS.split(",")
-        if origin.strip()
-    ],
+    allow_origins=cors_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Content-Type"],

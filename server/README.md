@@ -39,8 +39,10 @@ uvicorn app.main:app --host 0.0.0.0 --port $PORT
 
 The repository's `.python-version` selects Python 3.13. Configure API keys and
 database credentials as Render environment variables; do not commit `.env`.
-Set `CORS_ALLOWED_ORIGINS` to the frontend's exact origin (scheme and hostname,
-without a trailing slash) in Render.
+The deployed Vercel frontend and local Vite origins (`localhost:5173` and
+`127.0.0.1:5173`) are always allowed. Set `CORS_ALLOWED_ORIGINS` to a
+comma-separated list of any additional origins (scheme and hostname, without
+trailing slashes) in Render.
 For chat and student-data endpoints, set `IS_DB_CONNECT=true` and provide
 `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `SUPABASE_PASSWORD`.
 
