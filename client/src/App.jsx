@@ -910,6 +910,7 @@ function ChatApp() {
             </button>
           </div>
 
+
           <div className="workspace-label">WORKSPACE</div>
           <div className="workspace-card">
             <div className="workspace-avatar">S</div>
