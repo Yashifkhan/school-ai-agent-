@@ -176,8 +176,11 @@ textarea:focus-visible {
 }
 
 .workspace-copy span {
+  overflow: hidden;
   color: #9a9eae;
   font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .workspace-indicator {

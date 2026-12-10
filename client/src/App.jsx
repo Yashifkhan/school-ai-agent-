@@ -915,7 +915,18 @@ function ChatApp() {
             <div className="workspace-avatar">S</div>
             <div className="workspace-copy">
               <strong>{branchName}</strong>
-              <span>School management assistant</span>
+              <span
+                title={
+                  typeof branchProfile?.email === 'string'
+                    ? branchProfile.email
+                    : undefined
+                }
+              >
+                {typeof branchProfile?.email === 'string'
+                && branchProfile.email.trim()
+                  ? branchProfile.email
+                  : 'School management assistant'}
+              </span>
             </div>
             <span className="workspace-indicator" aria-hidden="true" />
           </div>
