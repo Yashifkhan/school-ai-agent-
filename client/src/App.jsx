@@ -896,7 +896,7 @@ function ChatApp() {
       <aside className={`sidebar ${sidebarOpen ? 'sidebar-open' : ''}`}>
         <div className="sidebar-scroll">
           <div className="brand">
-            <div className="brand-mark"><Icon name="sparkles" size={20} /></div>
+            <img className="brand-logo" src="/agent-logo.png" alt="" />
             <div className="brand-copy">
               <span className="brand-name">EduPilot</span>
               <span className="brand-caption">SCHOOL MANAGEMENT AI</span>
@@ -909,6 +909,7 @@ function ChatApp() {
               <Icon name="close" />
             </button>
           </div>
+
 
           <div className="workspace-label">WORKSPACE</div>
           <div className="workspace-card">
@@ -1176,11 +1177,7 @@ function ChatApp() {
           {messages.length === 0 ? (
             <div className="welcome-screen">
               <div className="welcome-orb" aria-hidden="true">
-                <div className="orb-ring orb-ring-outer" />
-                <div className="orb-ring orb-ring-inner" />
-                <div className="orb-core"><Icon name="sparkles" size={28} /></div>
-                <span className="orb-star orb-star-one">✦</span>
-                <span className="orb-star orb-star-two">✧</span>
+                <img className="welcome-logo" src="/agent-logo.png" alt="" />
               </div>
               <div className="welcome-eyebrow">
                 <span className="eyebrow-line" />
@@ -1497,7 +1494,7 @@ function LoginPage() {
   return (
     <main className="login-page" data-theme={theme}>
       <div className="login-card">
-        <div className="brand-mark"><Icon name="sparkles" size={20} /></div>
+        <img className="brand-logo" src="/agent-logo.png" alt="" />
         <h1>Branch sign in</h1>
         <p>Sign in with your branch account.</p>
         <form className="login-form" onSubmit={handleSubmit}>
