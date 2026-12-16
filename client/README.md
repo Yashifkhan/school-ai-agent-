@@ -19,7 +19,10 @@ npm run dev
 
 The Vite development server proxies `/api` and `/health` to
 `http://127.0.0.1:8000`. Set `VITE_API_PROXY_TARGET` to use a different local
-backend URL.
+backend URL. Keep `VITE_API_BASE_URL` unset during local development so
+requests use this proxy and appear in the local backend terminal. The
+production frontend uses its configured API URL; its backend logs are available
+in the Render service logs, not the local terminal.
 
 Production builds use `VITE_API_BASE_URL` from `.env.production`; override it
 at build time if the API has a different origin. Otherwise, serve the frontend

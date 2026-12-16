@@ -1,11 +1,23 @@
+import asyncio
+import base64
 import logging
 import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Literal
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
@@ -40,15 +52,21 @@ from app.services.chat_service import (
     save_assistant_message,
     save_user_message,
 )
+from app.services.voice_service import generate_speech, transcribe_audio
 
 logging.basicConfig(level=logging.INFO)
 
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     connect_database()
+    logger.info(
+        "API startup complete; voice_endpoint_registered=%s",
+        any(getattr(route, "path", None) == "/api/voice" for route in app.routes),
+    )
     try:
         yield
     finally:
@@ -75,8 +93,44 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Content-Type"],
+    expose_headers=["X-Request-ID"],
 )
 app.include_router(student_router)
+
+
+@app.middleware("http")
+async def trace_voice_http_request(request: Request, call_next):
+    if request.url.path != "/api/voice":
+        return await call_next(request)
+
+    request_id = uuid.uuid4().hex[:8]
+    request.state.request_id = request_id
+    started_at = time.perf_counter()
+    logger.info(
+        "Voice HTTP [%s]: incoming %s %s; content_type=%s content_length=%s",
+        request_id,
+        request.method,
+        request.url.path,
+        request.headers.get("content-type", "missing"),
+        request.headers.get("content-length", "unknown"),
+    )
+    try:
+        response = await call_next(request)
+    except Exception:
+        logger.exception(
+            "Voice HTTP [%s]: unhandled exception while processing request.",
+            request_id,
+        )
+        raise
+
+    response.headers["X-Request-ID"] = request_id
+    logger.info(
+        "Voice HTTP [%s]: response sent; status=%d elapsed=%.2fs",
+        request_id,
+        response.status_code,
+        time.perf_counter() - started_at,
+    )
+    return response
 
 
 class ConversationMessage(BaseModel):
@@ -103,6 +157,15 @@ class ModelUsageResponse(BaseModel):
 
 class ChatResponse(BaseModel):
     answer: str
+    usage: ModelUsageResponse | None = None
+
+
+class VoiceChatResponse(BaseModel):
+    trace_id: str
+    transcription: str
+    answer: str
+    audio_base64: str | None
+    speech_error: str | None = None
     usage: ModelUsageResponse | None = None
 
 
@@ -514,3 +577,165 @@ async def chat(
             context_limit_tokens=get_model_context_window_tokens(provider, model),
         )
     return ChatResponse(answer=answer, usage=usage_response)
+
+
+MAX_VOICE_UPLOAD_BYTES = 20 * 1024 * 1024
+SUPPORTED_VOICE_MIME_TYPES = {
+    "audio/wav",
+    "audio/x-wav",
+    "audio/mpeg",
+    "audio/mp4",
+    "audio/ogg",
+    "audio/webm",
+    "audio/flac",
+}
+
+
+@app.post("/api/voice", response_model=VoiceChatResponse, tags=["chat"])
+async def voice_chat(
+    request: Request,
+    audio: UploadFile = File(...),
+    conversation_id: int = Form(..., gt=0),
+    branch_id: int = Form(..., gt=0),
+    provider: Literal["gemini", "groq"] | None = Form(None),
+    model: str | None = Form(default=None, min_length=1, max_length=100),
+    db: Session = Depends(get_db),
+) -> VoiceChatResponse:
+    trace_id = f"{conversation_id}/{request.state.request_id}"
+    request_started_at = time.perf_counter()
+    mime_type = (audio.content_type or "").split(";", maxsplit=1)[0].strip().lower()
+    logger.info(
+        "Voice trace [%s]: request received; content_type=%s",
+        trace_id,
+        mime_type or "missing",
+    )
+    if mime_type not in SUPPORTED_VOICE_MIME_TYPES:
+        await audio.close()
+        logger.warning(
+            "Voice trace [%s]: request rejected; unsupported content_type=%s",
+            trace_id,
+            mime_type or "missing",
+        )
+        raise HTTPException(
+            status_code=415,
+            detail="Unsupported audio format. Use WebM, WAV, MP4, OGG, MP3, or FLAC.",
+        )
+
+    try:
+        audio_bytes = await audio.read(MAX_VOICE_UPLOAD_BYTES + 1)
+    finally:
+        await audio.close()
+
+    if not audio_bytes:
+        logger.warning("Voice trace [%s]: request rejected; empty audio.", trace_id)
+        raise HTTPException(status_code=400, detail="The audio recording is empty.")
+    if len(audio_bytes) > MAX_VOICE_UPLOAD_BYTES:
+        logger.warning(
+            "Voice trace [%s]: request rejected; audio_bytes=%d exceeds limit=%d",
+            trace_id,
+            len(audio_bytes),
+            MAX_VOICE_UPLOAD_BYTES,
+        )
+        raise HTTPException(
+            status_code=413,
+            detail="The audio recording exceeds the 20 MB limit.",
+        )
+
+    if mime_type == "audio/x-wav":
+        mime_type = "audio/wav"
+
+    logger.info(
+        "Voice trace [%s]: audio received; bytes=%d mime=%s",
+        trace_id,
+        len(audio_bytes),
+        mime_type,
+    )
+    try:
+        transcription = await asyncio.to_thread(
+            transcribe_audio,
+            audio_bytes,
+            mime_type,
+            trace_id,
+        )
+    except Exception as error:
+        logger.exception("Voice trace [%s]: Gemini STT request failed.", trace_id)
+        raise HTTPException(
+            status_code=503,
+            detail="Speech recognition is temporarily unavailable.",
+        ) from error
+
+    if not transcription.strip():
+        logger.warning(
+            "Voice trace [%s]: no intelligible speech returned by Gemini STT.",
+            trace_id,
+        )
+        raise HTTPException(
+            status_code=422,
+            detail="No intelligible speech was detected. Please try recording again.",
+        )
+    if len(transcription) > 2000:
+        logger.warning(
+            "Voice trace [%s]: transcription rejected; chars=%d exceeds limit=2000",
+            trace_id,
+            len(transcription),
+        )
+        raise HTTPException(
+            status_code=422,
+            detail="The transcribed question exceeds the 2000 character limit.",
+        )
+
+    logger.info(
+        "Voice trace [%s]: sending transcription to the chat agent; chars=%d",
+        trace_id,
+        len(transcription),
+    )
+    chat_response = await chat(
+        ChatRequest(
+            conversation_id=conversation_id,
+            branch_id=branch_id,
+            provider=provider,
+            model=model,
+            conversation_history=[
+                ConversationMessage(role="user", content=transcription)
+            ],
+        ),
+        db,
+    )
+    logger.info(
+        "Voice trace [%s]: chat agent response received; answer_chars=%d",
+        trace_id,
+        len(chat_response.answer),
+    )
+
+    audio_base64 = None
+    speech_error = None
+    try:
+        speech_bytes = await asyncio.to_thread(
+            generate_speech,
+            chat_response.answer,
+            trace_id,
+        )
+        audio_base64 = base64.b64encode(speech_bytes).decode("ascii")
+    except Exception:
+        logger.exception("Voice trace [%s]: Gemini TTS request failed.", trace_id)
+        speech_error = (
+            "The answer is ready, but audio generation is temporarily unavailable."
+        )
+
+    logger.info(
+        "Voice trace [%s]: returning response to frontend; audio_bytes=%d "
+        "base64_chars=%d speech_error=%s total_elapsed=%.2fs",
+        trace_id,
+        len(speech_bytes) if audio_base64 else 0,
+        len(audio_base64) if audio_base64 else 0,
+        bool(speech_error),
+        time.perf_counter() - request_started_at,
+    )
+    return VoiceChatResponse(
+        trace_id=trace_id,
+        transcription=transcription,
+        answer=chat_response.answer,
+        audio_base64=audio_base64,
+        speech_error=speech_error,
+        usage=chat_response.usage,
+    )

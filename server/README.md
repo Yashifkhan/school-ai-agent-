@@ -59,6 +59,31 @@ For chat and student-data endpoints, set `IS_DB_CONNECT=true` and provide
 - `DELETE /api/conversations/{conversation_id}?branch_id=<id>` — deletes a
   branch chat and its messages.
 - `POST /api/chat` — runs a question through the agent.
+- `POST /api/voice` — transcribes an audio recording, sends the transcription
+  through the same agent/chat history flow, and returns the answer with
+  generated audio.
+
+The chat composer includes press-to-talk: allow microphone access, select the
+microphone to start recording, then select it again to send the recording.
+The voice screen shows listening/speaking states and plays generated speech
+without displaying the transcript or answer text. Voice turns are still saved
+to chat history for follow-up questions. Audio recording requires HTTPS (or
+localhost). Voice requests accept WebM, WAV, MP4, OGG, MP3, or FLAC audio up to
+20 MB.
+Server terminal logs trace receipt, STT/TTS model calls, agent completion, and
+response delivery by conversation and request ID. Logs include audio byte
+counts and text lengths, not audio contents, transcripts, or answer text.
+
+Voice transcription and speech generation both use the server-side
+`GEMINI_API_KEY`. Transcription uses `GEMINI_MODEL`; speech generation uses
+`GEMINI_TTS_MODEL` (defaults to `gemini-3.8-flash-tts`). Speech generation can
+be unavailable independently of chat; in that case the answer is still
+returned as text with an explicit audio error.
+
+`POST /api/voice` accepts multipart form fields `audio`, `conversation_id`,
+`branch_id`, and optional `provider` and `model`. Its response contains
+`transcription`, `answer`, optional `usage`, and `audio_base64` containing the
+generated WAV audio.
 
 The `chats` and `messages` tables must exist in PostgreSQL using the supplied
 schema. Creating a chat requires a `branch_id`; its database-generated numeric
