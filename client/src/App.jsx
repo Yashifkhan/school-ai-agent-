@@ -4,6 +4,7 @@ import './App.css'
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
 const CHAT_ENDPOINT = `${API_BASE_URL}/api/chat`
 const VOICE_ENDPOINT = `${API_BASE_URL}/api/voice`
+const VOICE_REQUEST_TIMEOUT_MS = 300000
 const CONVERSATIONS_ENDPOINT = `${API_BASE_URL}/api/conversations`
 const HEALTH_ENDPOINT = `${API_BASE_URL}/health`
 const BRANCH_LOGIN_ENDPOINT = `${API_BASE_URL}/api/login`
@@ -331,6 +332,7 @@ function ChatApp() {
   const recordingChunksRef = useRef([])
   const voiceContextRef = useRef(null)
   const activeAudioRef = useRef(null)
+  const activeSpeechRef = useRef(null)
   const audioUrlsRef = useRef(new Set())
 
   useEffect(() => {
@@ -459,6 +461,8 @@ function ChatApp() {
   useEffect(() => () => {
     activeRequestRef.current?.abort()
     activeAudioRef.current?.pause()
+    activeSpeechRef.current = null
+    window.speechSynthesis?.cancel()
     audioUrlsRef.current.forEach((url) => URL.revokeObjectURL(url))
     const recorder = recorderRef.current
     if (recorder) {
@@ -548,6 +552,8 @@ function ChatApp() {
 
   const playVoiceResponse = useCallback((url, traceId) => {
     activeAudioRef.current?.pause()
+    activeSpeechRef.current = null
+    window.speechSynthesis?.cancel()
     const audio = new Audio(url)
     activeAudioRef.current = audio
     const reportPlaybackFailure = () => {
@@ -568,6 +574,44 @@ function ChatApp() {
     setVoicePlaybackError('')
     console.info('[voice] Starting response playback.', { traceId })
     audio.play().catch(reportPlaybackFailure)
+  }, [])
+
+  const speakVoiceFallback = useCallback((text, traceId) => {
+    if (
+      !('speechSynthesis' in window)
+      || typeof window.SpeechSynthesisUtterance !== 'function'
+    ) {
+      return false
+    }
+
+    window.speechSynthesis.cancel()
+    const utterance = new window.SpeechSynthesisUtterance(text)
+    utterance.lang = 'en-IN'
+    activeSpeechRef.current = utterance
+    utterance.onend = () => {
+      if (activeSpeechRef.current !== utterance) return
+      activeSpeechRef.current = null
+      setIsSpeaking(false)
+      setVoiceStatus('Ready. Tap the microphone to ask another question.')
+    }
+    utterance.onerror = (event) => {
+      if (activeSpeechRef.current !== utterance) return
+      activeSpeechRef.current = null
+      setIsSpeaking(false)
+      setVoicePlaybackError('Your browser could not play the spoken reply.')
+      console.warn('[voice] Browser speech synthesis failed.', {
+        traceId,
+        error: event.error,
+      })
+    }
+    setIsSpeaking(true)
+    setVoicePlaybackError('')
+    setVoiceStatus('Using your browser voice because audio generation is unavailable…')
+    console.warn('[voice] Server audio unavailable; using browser speech synthesis.', {
+      traceId,
+    })
+    window.speechSynthesis.speak(utterance)
+    return true
   }, [])
 
   useEffect(() => {
@@ -774,7 +818,10 @@ function ChatApp() {
       mimeType: blob.type || 'unknown',
     })
     const requestStartedAt = performance.now()
-    const timeout = setTimeout(() => controller.abort(), 120000)
+    const timeout = setTimeout(
+      () => controller.abort(),
+      VOICE_REQUEST_TIMEOUT_MS,
+    )
 
     try {
       const response = await fetch(VOICE_ENDPOINT, {
@@ -855,8 +902,10 @@ function ChatApp() {
       if (audioUrl) {
         setVoiceStatus('Playing the assistant’s reply…')
         playVoiceResponse(audioUrl, traceId)
-      } else {
-        setVoiceStatus(result.speech_error || 'The assistant replied without audio.')
+      } else if (!speakVoiceFallback(result.answer, traceId)) {
+        setVoiceStatus(
+          result.speech_error || 'The assistant replied without audio.',
+        )
       }
     } catch (error) {
       const message = controller.signal.aborted
@@ -880,6 +929,7 @@ function ChatApp() {
     branchId,
     playVoiceResponse,
     recordModelUsage,
+    speakVoiceFallback,
   ])
 
   const startVoiceRecording = useCallback(async () => {
@@ -900,6 +950,8 @@ function ChatApp() {
     try {
       activeAudioRef.current?.pause()
       activeAudioRef.current = null
+      activeSpeechRef.current = null
+      window.speechSynthesis?.cancel()
       setIsSpeaking(false)
       stream = await navigator.mediaDevices.getUserMedia({ audio: true })
       const preferredMimeType = [
@@ -987,6 +1039,8 @@ function ChatApp() {
   const closeVoiceMode = useCallback(() => {
     activeAudioRef.current?.pause()
     activeAudioRef.current = null
+    activeSpeechRef.current = null
+    window.speechSynthesis?.cancel()
     setIsSpeaking(false)
     setVoiceStatus('')
     setIsVoiceModeOpen(false)
