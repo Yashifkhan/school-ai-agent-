@@ -6,6 +6,11 @@ import time
 from google import genai
 from google.genai import types
 
+from app.services.ai_models import (
+    VOICE_TRANSCRIPTION_MODEL_ID,
+    VOICE_TTS_MODEL_ID,
+)
+
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -36,9 +41,7 @@ def transcribe_audio(
     mime_type: str,
     trace_id: str = "untracked",
 ) -> str:
-    model = os.getenv("GEMINI_MODEL")
-    if not model:
-        raise RuntimeError("GEMINI_MODEL is not configured.")
+    model = os.getenv("GEMINI_TRANSCRIBE_MODEL") or VOICE_TRANSCRIPTION_MODEL_ID
 
     started_at = time.perf_counter()
     logger.info(
@@ -66,7 +69,7 @@ def transcribe_audio(
 
 
 def generate_speech(text: str, trace_id: str = "untracked") -> bytes:
-    model = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts")
+    model = os.getenv("GEMINI_TTS_MODEL") or VOICE_TTS_MODEL_ID
     started_at = time.perf_counter()
     logger.info(
         "Voice trace [%s]: sending text to Gemini TTS; model=%s text_chars=%d",

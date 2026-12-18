@@ -59,31 +59,35 @@ For chat and student-data endpoints, set `IS_DB_CONNECT=true` and provide
 - `DELETE /api/conversations/{conversation_id}?branch_id=<id>` — deletes a
   branch chat and its messages.
 - `POST /api/chat` — runs a question through the agent.
+- `WS /api/voice/live` — streams microphone audio to Gemini 3.8 Live and
+  streams spoken responses back. This direct Live API path is retained for
+  future use and is not used by the current client. Supply `conversation_id`,
+  `branch_id`, and optional text-agent `provider` and `model` as query fields.
 - `POST /api/voice` — transcribes an audio recording, sends the transcription
-  through the same agent/chat history flow, and returns the answer with
-  generated audio.
+  with `GEMINI_TRANSCRIBE_MODEL` (default `gemini-3.5-transcribe`), routes it
+  through the selected school agent, then generates spoken output with
+  `GEMINI_TTS_MODEL` (default `gemini-3.8-flash-tts`). It saves the recognized
+  question and returns the answer as audio without storing it as chat text.
 
-The chat composer includes press-to-talk: allow microphone access, select the
-microphone to start recording, then select it again to send the recording.
-The voice screen shows listening/speaking states and plays generated speech
-without displaying the transcript or answer text. Voice turns are still saved
-to chat history for follow-up questions. Audio recording requires HTTPS (or
-localhost). Voice requests accept WebM, WAV, MP4, OGG, MP3, or FLAC audio up to
-20 MB.
-Server terminal logs trace receipt, STT/TTS model calls, agent completion, and
-response delivery by conversation and request ID. Logs include audio byte
-counts and text lengths, not audio contents, transcripts, or answer text.
+The chat composer uses the turn-based `POST /api/voice` pipeline: the browser
+records 16 kHz PCM, wraps it as WAV, and uploads it after the user selects
+**Send question**. The modal shows listening, processing, and speaking states.
+Microphone access requires HTTPS (or localhost).
 
-Voice transcription and speech generation both use the server-side
-`GEMINI_API_KEY`. Transcription uses `GEMINI_MODEL`; speech generation uses
-`GEMINI_TTS_MODEL` (defaults to `gemini-3.8-flash-tts`). Speech generation can
-be unavailable independently of chat; in that case the answer is still
-returned as text with an explicit audio error.
+The voice pipeline requires the server-side `GEMINI_API_KEY` in addition to a
+configured text-agent provider. `POST /api/voice` accepts multipart form fields
+`audio`, `conversation_id`, `branch_id`, and optional `provider` and `model`;
+it may also accept a JSON-encoded `conversation_history`; it returns
+`transcription`, `answer`, optional `usage`, and WAV `audio_base64`. Configure
+the transcription and speech models with `GEMINI_TRANSCRIBE_MODEL` and
+`GEMINI_TTS_MODEL`. The separate-model client path does not open a Gemini Live
+WebSocket; the retained `WS /api/voice/live` endpoint has a 30-second handshake
+timeout.
 
-`POST /api/voice` accepts multipart form fields `audio`, `conversation_id`,
-`branch_id`, and optional `provider` and `model`. Its response contains
-`transcription`, `answer`, optional `usage`, and `audio_base64` containing the
-generated WAV audio.
+Uploaded audio is processed for the request and is not stored. Voice turns
+save recognized user questions, keep prior answers in the active client-side
+conversation context, and return answers as speech without saving them as chat
+messages.
 
 The `chats` and `messages` tables must exist in PostgreSQL using the supplied
 schema. Creating a chat requires a `branch_id`; its database-generated numeric

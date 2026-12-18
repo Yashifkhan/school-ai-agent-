@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 import logging
 import time
 import uuid
@@ -17,11 +18,15 @@ from fastapi import (
     Query,
     Request,
     UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
 )
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
+from google import genai
+from google.genai import types
 from langgraph.types import Overwrite
 
 load_dotenv()
@@ -30,6 +35,7 @@ from app.core.config import settings
 from app.services.ai_models import (
     AIProviderNotConfigured,
     InvalidAISelection,
+    LIVE_VOICE_MODEL_ID,
     get_model_catalog,
     get_model_context_window_tokens,
     resolve_ai_selection,
@@ -52,7 +58,11 @@ from app.services.chat_service import (
     save_assistant_message,
     save_user_message,
 )
-from app.services.voice_service import generate_speech, transcribe_audio
+from app.services.voice_service import (
+    _gemini_api_key,
+    generate_speech,
+    transcribe_audio,
+)
 
 logging.basicConfig(level=logging.INFO)
 
@@ -165,6 +175,7 @@ class VoiceChatResponse(BaseModel):
     transcription: str
     answer: str
     audio_base64: str | None
+    audio_mime_type: str = "audio/wav"
     speech_error: str | None = None
     usage: ModelUsageResponse | None = None
 
@@ -243,41 +254,70 @@ async def run_agent(
         len(conversation_history),
     )
     started_at = time.perf_counter()
-    try:
-        result = await agent_graph.ainvoke({
+
+    async def invoke_graph(selected_provider: str, selected_model: str):
+        return await agent_graph.ainvoke({
             "query": query,
             "source_results": Overwrite([]),
             "conversation_history": conversation_history,
-            "provider": provider,
-            "model": model,
+            "provider": selected_provider,
+            "model": selected_model,
             "conversation_id": conversation_id,
             "branch_id": branch_id,
         }, config={
             "configurable": {"thread_id": str(conversation_id)},
             "callbacks": [usage_collector],
         })
-        classification = result.get("classification")
-        logger.info(
-            "Agent trace [%s]: completed; intent=%s, sources=%s",
-            conversation_id,
-            getattr(classification, "intent", None),
-            [
-                {
-                    "source": item.get("source"),
-                    "status": item.get("status"),
-                    "record_count": len(item.get("data", []))
-                    if isinstance(item.get("data"), list)
-                    else None,
-                }
-                for item in result.get("source_results", [])
-            ],
-        )
+
+    try:
+        result = await invoke_graph(provider, model)
+    except Exception as primary_error:
+        if provider == "gemini":
+            try:
+                fallback_provider, fallback_model = resolve_ai_selection(
+                    "groq",
+                    None,
+                )
+                logger.warning(
+                    "Agent trace [%s]: Gemini failed; retrying once with Groq "
+                    "provider=%s model=%s",
+                    conversation_id,
+                    fallback_provider,
+                    fallback_model,
+                )
+                result = await invoke_graph(
+                    fallback_provider,
+                    fallback_model,
+                )
+            except AIProviderNotConfigured:
+                raise primary_error
+            except Exception:
+                raise primary_error
+        else:
+            raise
     finally:
         logger.info(
             "Agent trace [%s]: graph finished in %.2fs",
             conversation_id,
             time.perf_counter() - started_at,
         )
+
+    classification = result.get("classification")
+    logger.info(
+        "Agent trace [%s]: completed; intent=%s, sources=%s",
+        conversation_id,
+        getattr(classification, "intent", None),
+        [
+            {
+                "source": item.get("source"),
+                "status": item.get("status"),
+                "record_count": len(item.get("data", []))
+                if isinstance(item.get("data"), list)
+                else None,
+            }
+            for item in result.get("source_results", [])
+        ],
+    )
     answer = result.get("final_answer")
 
     if not isinstance(answer, str) or not answer.strip():
@@ -599,6 +639,7 @@ async def voice_chat(
     branch_id: int = Form(..., gt=0),
     provider: Literal["gemini", "groq"] | None = Form(None),
     model: str | None = Form(default=None, min_length=1, max_length=100),
+    conversation_history: str = Form(default="[]", max_length=200_000),
     db: Session = Depends(get_db),
 ) -> VoiceChatResponse:
     trace_id = f"{conversation_id}/{request.state.request_id}"
@@ -689,22 +730,72 @@ async def voice_chat(
         trace_id,
         len(transcription),
     )
-    chat_response = await chat(
-        ChatRequest(
-            conversation_id=conversation_id,
-            branch_id=branch_id,
-            provider=provider,
-            model=model,
-            conversation_history=[
-                ConversationMessage(role="user", content=transcription)
-            ],
-        ),
+    chat_with_messages = get_chat_with_messages(
         db,
+        chat_id=conversation_id,
+        branch_id=branch_id,
     )
+    if chat_with_messages is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    chat_record, saved_messages = chat_with_messages
+    try:
+        selected_provider, selected_model = resolve_ai_selection(provider, model)
+    except InvalidAISelection as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except AIProviderNotConfigured as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+    saved_history = [
+        {"role": message.role, "content": message.content}
+        for message in saved_messages
+        if message.role in ("user", "assistant")
+    ]
+    try:
+        history_items = json.loads(conversation_history)
+        if not isinstance(history_items, list):
+            raise ValueError("Conversation history must be a list.")
+        conversation_history = [
+            ConversationMessage.model_validate(item).model_dump()
+            for item in history_items
+        ]
+    except (json.JSONDecodeError, ValueError, TypeError) as error:
+        raise HTTPException(
+            status_code=422,
+            detail="Conversation history is invalid.",
+        ) from error
+    if not conversation_history:
+        conversation_history = saved_history
+    try:
+        save_user_message(db, chat_record.id, transcription)
+    except Exception as error:
+        logger.exception(
+            "Voice trace [%s]: failed to save the recognized question.",
+            trace_id,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="The recognized question could not be saved.",
+        ) from error
+
+    try:
+        answer, usage = await run_agent(
+            transcription,
+            str(conversation_id),
+            selected_provider,
+            selected_model,
+            conversation_history,
+            branch_id,
+        )
+    except Exception as error:
+        logger.exception("Voice trace [%s]: chat agent request failed.", trace_id)
+        raise HTTPException(
+            status_code=503,
+            detail="The AI agent is temporarily unavailable.",
+        ) from error
     logger.info(
         "Voice trace [%s]: chat agent response received; answer_chars=%d",
         trace_id,
-        len(chat_response.answer),
+        len(answer),
     )
 
     audio_base64 = None
@@ -712,7 +803,7 @@ async def voice_chat(
     try:
         speech_bytes = await asyncio.to_thread(
             generate_speech,
-            chat_response.answer,
+            answer,
             trace_id,
         )
         audio_base64 = base64.b64encode(speech_bytes).decode("ascii")
@@ -731,11 +822,341 @@ async def voice_chat(
         bool(speech_error),
         time.perf_counter() - request_started_at,
     )
+    usage_response = None
+    if usage is not None:
+        usage_response = ModelUsageResponse(
+            **usage,
+            context_limit_tokens=get_model_context_window_tokens(
+                selected_provider,
+                selected_model,
+            ),
+        )
     return VoiceChatResponse(
         trace_id=trace_id,
         transcription=transcription,
-        answer=chat_response.answer,
+        answer=answer,
         audio_base64=audio_base64,
+        audio_mime_type="audio/wav",
         speech_error=speech_error,
-        usage=chat_response.usage,
+        usage=usage_response,
     )
+
+
+LIVE_VOICE_SYSTEM_INSTRUCTION = """
+You are the real-time voice interface for EduPilot, a school-management
+assistant. For every user request, call ask_school_agent with the recognized
+words before answering. Do not answer from your own knowledge. After receiving
+the tool result, speak its answer faithfully without adding claims. Preserve the user's
+language, including Hindi-English code-switching.
+"""
+LIVE_VOICE_OPEN_TIMEOUT_SECONDS = 30
+
+
+class _LiveHandshakeTimeout(TimeoutError):
+    pass
+
+
+LIVE_VOICE_TOOLS = [{
+    "function_declarations": [{
+        "name": "ask_school_agent",
+        "description": "Get a grounded answer from the EduPilot school assistant.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "query": {
+                    "type": "STRING",
+                    "description": "The user's question, transcribed from speech.",
+                },
+            },
+            "required": ["query"],
+        },
+    }],
+}]
+LIVE_VOICE_CONFIG = {
+    "response_modalities": ["AUDIO"],
+    "system_instruction": LIVE_VOICE_SYSTEM_INSTRUCTION,
+    "input_audio_transcription": {},
+    "output_audio_transcription": {},
+    "tools": LIVE_VOICE_TOOLS,
+    "speech_config": {
+        "voice_config": {
+            "prebuilt_voice_config": {"voice_name": "Kore"},
+        },
+    },
+}
+
+
+@app.websocket("/api/voice/live")
+async def live_voice_chat(
+    websocket: WebSocket,
+    conversation_id: int,
+    branch_id: int,
+    provider: Literal["gemini", "groq"] | None = None,
+    model: str | None = None,
+    db: Session = Depends(get_db),
+) -> None:
+    await websocket.accept()
+    try:
+        selected_provider, selected_model = resolve_ai_selection(provider, model)
+        chat_with_messages = get_chat_with_messages(
+            db,
+            chat_id=conversation_id,
+            branch_id=branch_id,
+        )
+        if chat_with_messages is None:
+            await websocket.send_json({
+                "type": "error",
+                "message": "Conversation not found.",
+            })
+            await websocket.close(code=1008)
+            return
+        _, saved_messages = chat_with_messages
+        history = [
+            {"role": message.role, "content": message.content}
+            for message in saved_messages
+            if message.role in ("user", "assistant")
+        ]
+    except (InvalidAISelection, AIProviderNotConfigured, ValueError) as error:
+        await websocket.send_json({"type": "error", "message": str(error)})
+        await websocket.close(code=1008)
+        return
+
+    try:
+        api_key = _gemini_api_key()
+    except RuntimeError as error:
+        await websocket.send_json({"type": "error", "message": str(error)})
+        await websocket.close(code=1011)
+        return
+
+    client = genai.Client(
+        api_key=api_key,
+        http_options={
+            "api_version": "v1beta",
+            "async_client_args": {
+                "open_timeout": LIVE_VOICE_OPEN_TIMEOUT_SECONDS,
+            },
+        },
+    )
+    session_send_lock = asyncio.Lock()
+
+    async def send_audio_to_model(session) -> None:
+        while True:
+            message = await websocket.receive()
+            if message["type"] == "websocket.disconnect":
+                return
+            if message.get("bytes"):
+                async with session_send_lock:
+                    await session.send_realtime_input(
+                        audio=types.Blob(
+                            data=message["bytes"],
+                            mime_type="audio/pcm;rate=16000",
+                        )
+                    )
+                continue
+            control = message.get("text")
+            if control:
+                try:
+                    event = json.loads(control)
+                except ValueError:
+                    logger.warning("Live voice received an invalid control message.")
+                    continue
+                if isinstance(event, dict) and event.get("type") == "close":
+                    return
+                if isinstance(event, dict) and event.get("type") == "send_turn":
+                    async with session_send_lock:
+                        await session.send_realtime_input(audio_stream_end=True)
+
+    async def send_model_response(session) -> None:
+        async for response in session.receive():
+            tool_call = response.tool_call
+            content = response.server_content
+            if content:
+                input_transcription = content.input_transcription
+                if input_transcription and input_transcription.text:
+                    await websocket.send_json({
+                        "type": "input_transcription",
+                        "text": input_transcription.text,
+                    })
+                output_transcription = content.output_transcription
+                if (
+                    not tool_call
+                    and output_transcription
+                    and output_transcription.text
+                ):
+                    await websocket.send_json({
+                        "type": "output_transcription",
+                        "text": output_transcription.text,
+                    })
+                model_turn = content.model_turn
+                if model_turn:
+                    for part in model_turn.parts:
+                        if part.inline_data and part.inline_data.data:
+                            audio_bytes = part.inline_data.data
+                            if isinstance(audio_bytes, str):
+                                audio_bytes = base64.b64decode(audio_bytes)
+                            await websocket.send_json({
+                                "type": "audio",
+                                "data": base64.b64encode(audio_bytes).decode("ascii"),
+                                "mime_type": part.inline_data.mime_type,
+                            })
+                if content.turn_complete and not tool_call:
+                    await websocket.send_json({"type": "turn_complete"})
+
+            if not tool_call:
+                continue
+            function_responses = []
+            for function_call in tool_call.function_calls:
+                if function_call.name != "ask_school_agent":
+                    continue
+                arguments = function_call.args
+                query = arguments.get("query") if isinstance(arguments, dict) else None
+                if not isinstance(query, str) or not query.strip() or len(query) > 2000:
+                    function_responses.append(types.FunctionResponse(
+                        name=function_call.name,
+                        id=function_call.id,
+                        response={"error": "The question must contain 1-2000 characters."},
+                    ))
+                    continue
+
+                query = query.strip()
+                await websocket.send_json({"type": "agent_status"})
+                try:
+                    answer, usage = await run_agent(
+                        query,
+                        str(conversation_id),
+                        selected_provider,
+                        selected_model,
+                        history,
+                        branch_id,
+                    )
+                    save_user_message(db, conversation_id, query)
+                except Exception:
+                    db.rollback()
+                    logger.exception(
+                        "Live voice agent request failed; conversation_id=%s",
+                        conversation_id,
+                    )
+                    function_responses.append(types.FunctionResponse(
+                        name=function_call.name,
+                        id=function_call.id,
+                        response={"error": "The school assistant is temporarily unavailable."},
+                    ))
+                    await websocket.send_json({
+                        "type": "error",
+                        "message": "The school assistant is temporarily unavailable.",
+                    })
+                    continue
+
+                history.extend([
+                    {"role": "user", "content": query},
+                    {"role": "assistant", "content": answer},
+                ])
+                usage_response = None
+                if usage is not None:
+                    try:
+                        usage_response = ModelUsageResponse(
+                            **usage,
+                            context_limit_tokens=get_model_context_window_tokens(
+                                selected_provider,
+                                selected_model,
+                            ),
+                        ).model_dump()
+                    except InvalidAISelection:
+                        logger.warning(
+                            "Live voice usage omitted because model context size "
+                            "is not configured; model=%s",
+                            selected_model,
+                        )
+                await websocket.send_json({
+                    "type": "exchange",
+                    "query": query,
+                    "answer": answer,
+                    "usage": usage_response,
+                    "provider": selected_provider,
+                    "model": selected_model,
+                })
+                function_responses.append(types.FunctionResponse(
+                    name=function_call.name,
+                    id=function_call.id,
+                    response={"answer": answer},
+                ))
+
+            if function_responses:
+                async with session_send_lock:
+                    await session.send_tool_response(
+                        function_responses=function_responses,
+                    )
+
+    @asynccontextmanager
+    async def open_live_session():
+        connection = client.aio.live.connect(
+            model=LIVE_VOICE_MODEL_ID,
+            config=LIVE_VOICE_CONFIG,
+        )
+        try:
+            session = await connection.__aenter__()
+        except TimeoutError as error:
+            raise _LiveHandshakeTimeout from error
+
+        try:
+            yield session
+        except BaseException as error:
+            if not await connection.__aexit__(
+                type(error),
+                error,
+                error.__traceback__,
+            ):
+                raise
+        else:
+            await connection.__aexit__(None, None, None)
+
+    try:
+        async with open_live_session() as session:
+            await websocket.send_json({
+                "type": "ready",
+                "model": LIVE_VOICE_MODEL_ID,
+            })
+            input_task = asyncio.create_task(send_audio_to_model(session))
+            output_task = asyncio.create_task(send_model_response(session))
+            done, pending = await asyncio.wait(
+                (input_task, output_task),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            for task in done:
+                task.result()
+    except WebSocketDisconnect:
+        logger.info("Live voice client disconnected; conversation_id=%s", conversation_id)
+    except _LiveHandshakeTimeout:
+        logger.warning(
+            "Gemini Live connection timed out; conversation_id=%s",
+            conversation_id,
+        )
+        try:
+            await websocket.send_json({
+                "type": "error",
+                "message": (
+                    "Gemini Live took too long to connect. Check the server's "
+                    "network connection and try again."
+                ),
+            })
+            await websocket.close(code=1013)
+        except WebSocketDisconnect:
+            pass
+    except Exception:
+        logger.exception("Gemini Live session failed; conversation_id=%s", conversation_id)
+        try:
+            await websocket.send_json({
+                "type": "error",
+                "message": "The live voice service is temporarily unavailable.",
+            })
+            await websocket.close(code=1011)
+        except WebSocketDisconnect:
+            pass
+    finally:
+        try:
+            await client.aio.aclose()
+        finally:
+            client.close()

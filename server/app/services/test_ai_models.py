@@ -33,6 +33,7 @@ class AIModelSelectionTests(unittest.TestCase):
         providers = {provider["id"]: provider for provider in catalog["providers"]}
         self.assertFalse(providers["gemini"]["configured"])
         self.assertTrue(providers["groq"]["configured"])
+        self.assertFalse(catalog["voice_model"]["configured"])
 
     def test_resolve_rejects_models_outside_provider_allowlist(self):
         with patch.dict(os.environ, {"GROQ_API_KEY": "configured"}):
@@ -72,7 +73,11 @@ class AIModelSelectionTests(unittest.TestCase):
             "gemini-3.5-flash-lite",
         }
 
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "configured"}):
+        with patch.dict(os.environ, {
+            "GEMINI_API_KEY": "configured",
+            "GEMINI_TRANSCRIBE_MODEL": "gemini-3.5-transcribe",
+            "GEMINI_TTS_MODEL": "gemini-3.8-flash-tts",
+        }):
             catalog = get_model_catalog()
 
         gemini = next(
@@ -80,6 +85,17 @@ class AIModelSelectionTests(unittest.TestCase):
         )
         model_ids = {item["id"] for item in gemini["models"]}
         self.assertEqual(model_ids, requested_models)
+        self.assertEqual(
+            catalog["voice_model"],
+            {
+                "id": "gemini-3.5-transcribe",
+                "name": "Gemini 3.5 Transcribe + Gemini 3.8 Flash TTS",
+                "transcription_model": "gemini-3.5-transcribe",
+                "tts_model": "gemini-3.8-flash-tts",
+                "live_model": "gemini-3.8-live",
+                "configured": True,
+            },
+        )
         self.assertEqual(
             resolve_ai_selection("gemini", "gemini-3.7-flash"),
             ("gemini", "gemini-3.7-flash"),

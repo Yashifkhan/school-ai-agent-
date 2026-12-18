@@ -4,7 +4,6 @@ import './App.css'
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
 const CHAT_ENDPOINT = `${API_BASE_URL}/api/chat`
 const VOICE_ENDPOINT = `${API_BASE_URL}/api/voice`
-const VOICE_REQUEST_TIMEOUT_MS = 300000
 const CONVERSATIONS_ENDPOINT = `${API_BASE_URL}/api/conversations`
 const HEALTH_ENDPOINT = `${API_BASE_URL}/health`
 const BRANCH_LOGIN_ENDPOINT = `${API_BASE_URL}/api/login`
@@ -12,7 +11,7 @@ const BRANCH_PROFILE_STORAGE_KEY = 'aster-branch-profile'
 const MODEL_USAGE_STORAGE_KEY = 'edupilot-model-usage-v1'
 const MODEL_USAGE_TOTALS_STORAGE_KEY = 'edupilot-model-usage-totals-v1'
 const MODEL_SELECTION_STORAGE_KEY = 'edupilot-model-selection-v1'
-
+const VOICE_PIPELINE = 'separate'
 
 
 const prompts = [
@@ -114,6 +113,64 @@ function Icon({ name, size = 18, className = '' }) {
 
 function createMessageId() {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
+}
+
+function floatToPcm16(samples, sampleRate) {
+  const samplesPerOutput = sampleRate / 16000
+  const outputLength = Math.floor(samples.length / samplesPerOutput)
+  const output = new Int16Array(outputLength)
+  for (let index = 0; index < outputLength; index += 1) {
+    const firstSample = Math.floor(index * samplesPerOutput)
+    const lastSample = Math.min(
+      Math.floor((index + 1) * samplesPerOutput),
+      samples.length,
+    )
+    let sum = 0
+    for (let sourceIndex = firstSample; sourceIndex < lastSample; sourceIndex += 1) {
+      sum += samples[sourceIndex]
+    }
+    const sample = Math.max(
+      -1,
+      Math.min(1, sum / Math.max(1, lastSample - firstSample)),
+    )
+    output[index] = sample < 0 ? sample * 0x8000 : sample * 0x7fff
+  }
+  return output.buffer
+}
+
+function pcmChunksToWav(chunks) {
+  const dataLength = chunks.reduce((total, chunk) => total + chunk.byteLength, 0)
+  const wav = new ArrayBuffer(44 + dataLength)
+  const view = new DataView(wav)
+  const writeText = (offset, text) => {
+    for (let index = 0; index < text.length; index += 1) {
+      view.setUint8(offset + index, text.charCodeAt(index))
+    }
+  }
+
+  writeText(0, 'RIFF')
+  view.setUint32(4, 36 + dataLength, true)
+  writeText(8, 'WAVE')
+  writeText(12, 'fmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, 1, true)
+  view.setUint32(24, 16000, true)
+  view.setUint32(28, 32000, true)
+  view.setUint16(32, 2, true)
+  view.setUint16(34, 16, true)
+  writeText(36, 'data')
+  view.setUint32(40, dataLength, true)
+
+  const wavBytes = new Uint8Array(wav)
+  let offset = 44
+  chunks.forEach((chunk) => {
+    const bytes = new Uint8Array(chunk)
+    wavBytes.set(bytes, offset)
+    offset += bytes.length
+  })
+
+  return new Blob([wav], { type: 'audio/wav' })
 }
 
 function capitalizeFirstLetter(value) {
@@ -312,28 +369,43 @@ function ChatApp() {
   const [isUpdatingConversation, setIsUpdatingConversation] = useState(false)
   const [apiStatus, setApiStatus] = useState('checking')
   const [modelProviders, setModelProviders] = useState([])
+  const [voiceModel, setVoiceModel] = useState(null)
   const [modelSelection, setModelSelection] = useState(getStoredModelSelection)
   const [modelCatalogLoaded, setModelCatalogLoaded] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [isRecording, setIsRecording] = useState(false)
   const [isVoiceModeOpen, setIsVoiceModeOpen] = useState(false)
+  const [isVoiceConnecting, setIsVoiceConnecting] = useState(false)
+  const [isVoiceConnected, setIsVoiceConnected] = useState(false)
   const [isSpeaking, setIsSpeaking] = useState(false)
-  const [voiceAudioUrl, setVoiceAudioUrl] = useState('')
   const [voicePlaybackError, setVoicePlaybackError] = useState('')
   const [voiceStatus, setVoiceStatus] = useState('')
+  const voiceErrorRef = useRef(false)
+  const voiceStartTokenRef = useRef(0)
+  const voiceReadyResolveRef = useRef(null)
+  const voiceReadyRejectRef = useRef(null)
+  const voiceSessionContextRef = useRef(null)
+  const recordingChunksRef = useRef([])
+  const voiceTurnCompleteRef = useRef(false)
+  const voiceTurnHasAudioRef = useRef(false)
   const textareaRef = useRef(null)
   const chatAreaRef = useRef(null)
   const shouldAutoScrollRef = useRef(true)
   const activeRequestRef = useRef(null)
+  const voiceRequestRef = useRef(null)
   const profileCloseButtonRef = useRef(null)
   const initialConversationPromiseRef = useRef(null)
-  const recorderRef = useRef(null)
   const voiceStartingRef = useRef(false)
-  const recordingChunksRef = useRef([])
+  const voiceSocketRef = useRef(null)
+  const voiceStreamRef = useRef(null)
   const voiceContextRef = useRef(null)
+  const voiceSourceRef = useRef(null)
+  const voiceProcessorRef = useRef(null)
+  const voicePlaybackContextRef = useRef(null)
+  const voicePlaybackSourcesRef = useRef(new Set())
+  const nextPlaybackTimeRef = useRef(0)
   const activeAudioRef = useRef(null)
   const activeSpeechRef = useRef(null)
-  const audioUrlsRef = useRef(new Set())
 
   useEffect(() => {
     if (!isProfileOpen) return undefined
@@ -395,6 +467,21 @@ function ChatApp() {
     if (!Array.isArray(catalog.providers)) {
       throw new Error('The API did not return available AI providers.')
     }
+    if (
+      !catalog.voice_model
+      || typeof catalog.voice_model.id !== 'string'
+      || typeof catalog.voice_model.configured !== 'boolean'
+    ) {
+      console.warn('[voice] This API version does not report voice availability.')
+      catalog.voice_model = {
+        id: 'gemini-3.5-transcribe',
+        name: 'Gemini 3.5 Transcribe + Gemini 3.8 Flash TTS',
+        transcription_model: 'gemini-3.5-transcribe',
+        tts_model: 'gemini-3.8-flash-tts',
+        live_model: 'gemini-3.8-live',
+        configured: false,
+      }
+    }
 
     return catalog
   }, [])
@@ -425,6 +512,7 @@ function ChatApp() {
       .then((catalog) => {
         if (!active) return
         setModelProviders(catalog.providers)
+        setVoiceModel(catalog.voice_model)
         setModelSelection(getModelSelection(catalog, getStoredModelSelection()))
         setModelCatalogLoaded(true)
         setApiStatus('online')
@@ -460,18 +548,20 @@ function ChatApp() {
 
   useEffect(() => () => {
     activeRequestRef.current?.abort()
+    voiceRequestRef.current?.abort()
     activeAudioRef.current?.pause()
     activeSpeechRef.current = null
     window.speechSynthesis?.cancel()
-    audioUrlsRef.current.forEach((url) => URL.revokeObjectURL(url))
-    const recorder = recorderRef.current
-    if (recorder) {
-      recorder.ondataavailable = null
-      recorder.onstop = null
-      recorder.onerror = null
-      if (recorder.state === 'recording') recorder.stop()
-      recorder.stream.getTracks().forEach((track) => track.stop())
-    }
+    voiceSocketRef.current?.close()
+    voiceProcessorRef.current?.disconnect()
+    voiceSourceRef.current?.disconnect()
+    voiceStreamRef.current?.getTracks().forEach((track) => track.stop())
+    void voiceContextRef.current?.close()
+    voicePlaybackSourcesRef.current.forEach((source) => {
+      source.onended = null
+      source.stop()
+    })
+    void voicePlaybackContextRef.current?.close()
   }, [])
 
   const selectedProvider = modelProviders.find(
@@ -515,6 +605,7 @@ function ChatApp() {
       (item) => item.id === modelSelection.model && item.selectable !== false,
     ),
   )
+  const voiceReady = Boolean(voiceModel?.configured && selectionReady)
 
   const updateConversationMessages = useCallback((conversationId, update) => {
     setConversations((current) => current.map((conversation) => (
@@ -556,62 +647,69 @@ function ChatApp() {
     window.speechSynthesis?.cancel()
     const audio = new Audio(url)
     activeAudioRef.current = audio
+    const releaseAudioUrl = () => {
+      if (url.startsWith('blob:')) URL.revokeObjectURL(url)
+    }
     const reportPlaybackFailure = () => {
       setIsSpeaking(false)
       setVoicePlaybackError('Audio playback was blocked. Select play to listen.')
+      releaseAudioUrl()
       console.warn('[voice] Browser could not play the response audio.', { traceId })
     }
     audio.onended = () => {
       if (activeAudioRef.current === audio) {
         activeAudioRef.current = null
         setIsSpeaking(false)
-        setVoiceStatus('Ready. Tap the microphone to ask another question.')
+        setVoiceStatus('Reply complete. Tap Speak to EduPilot to ask again.')
         console.info('[voice] Response playback finished.', { traceId })
       }
+      releaseAudioUrl()
     }
     audio.onerror = reportPlaybackFailure
     setIsSpeaking(true)
     setVoicePlaybackError('')
+    setVoiceStatus('EduPilot is speaking…')
     console.info('[voice] Starting response playback.', { traceId })
     audio.play().catch(reportPlaybackFailure)
   }, [])
 
-  const speakVoiceFallback = useCallback((text, traceId) => {
-    if (
-      !('speechSynthesis' in window)
-      || typeof window.SpeechSynthesisUtterance !== 'function'
-    ) {
-      return false
+  const playGeneratedVoiceResponse = useCallback(async (
+    audioBytes,
+    traceId,
+    startToken,
+  ) => {
+    const playbackContext = voicePlaybackContextRef.current
+    if (!playbackContext) {
+      throw new Error('Audio playback is not initialized.')
     }
 
-    window.speechSynthesis.cancel()
-    const utterance = new window.SpeechSynthesisUtterance(text)
-    utterance.lang = 'en-IN'
-    activeSpeechRef.current = utterance
-    utterance.onend = () => {
-      if (activeSpeechRef.current !== utterance) return
-      activeSpeechRef.current = null
+    await playbackContext.resume()
+    const encodedAudio = audioBytes.buffer.slice(
+      audioBytes.byteOffset,
+      audioBytes.byteOffset + audioBytes.byteLength,
+    )
+    const audioBuffer = await playbackContext.decodeAudioData(encodedAudio)
+    if (startToken !== voiceStartTokenRef.current) return
+
+    const source = playbackContext.createBufferSource()
+    source.buffer = audioBuffer
+    source.connect(playbackContext.destination)
+    voicePlaybackSourcesRef.current.add(source)
+    source.onended = () => {
+      voicePlaybackSourcesRef.current.delete(source)
+      if (voicePlaybackContextRef.current !== playbackContext) return
       setIsSpeaking(false)
-      setVoiceStatus('Ready. Tap the microphone to ask another question.')
+      setVoiceStatus('Reply complete. Tap Speak to EduPilot to ask again.')
+      console.info('[voice] Response playback finished.', { traceId })
     }
-    utterance.onerror = (event) => {
-      if (activeSpeechRef.current !== utterance) return
-      activeSpeechRef.current = null
-      setIsSpeaking(false)
-      setVoicePlaybackError('Your browser could not play the spoken reply.')
-      console.warn('[voice] Browser speech synthesis failed.', {
-        traceId,
-        error: event.error,
-      })
-    }
+    source.start()
     setIsSpeaking(true)
     setVoicePlaybackError('')
-    setVoiceStatus('Using your browser voice because audio generation is unavailable…')
-    console.warn('[voice] Server audio unavailable; using browser speech synthesis.', {
+    setVoiceStatus('EduPilot is speaking…')
+    console.info('[voice] Starting generated voice response playback.', {
       traceId,
+      audioBytes: audioBytes.byteLength,
     })
-    window.speechSynthesis.speak(utterance)
-    return true
   }, [])
 
   useEffect(() => {
@@ -695,7 +793,7 @@ function ChatApp() {
           ? {
             ...conversation,
             conversation_history: [
-              ...conversation.conversation_history,
+              ...(conversation.conversation_history ?? []),
               { role: 'assistant', content: result.answer },
             ],
             messages: conversation.messages.map((message) => (
@@ -793,220 +891,524 @@ function ChatApp() {
     selectionReady,
   ])
 
-  const sendVoice = useCallback(async (blob, context) => {
-    const conversationId = context?.conversationId
-    if (!blob.size || !context || !conversationId || !branchId) {
-      setVoiceStatus('Could not send this recording. Please try again.')
+  const releaseCaptureAudio = useCallback(() => {
+    if (voiceProcessorRef.current) {
+      voiceProcessorRef.current.onaudioprocess = null
+      voiceProcessorRef.current.disconnect()
+      voiceProcessorRef.current = null
+    }
+    voiceSourceRef.current?.disconnect()
+    voiceSourceRef.current = null
+    voiceStreamRef.current?.getTracks().forEach((track) => track.stop())
+    voiceStreamRef.current = null
+    if (voiceContextRef.current) {
+      void voiceContextRef.current.close()
+      voiceContextRef.current = null
+    }
+    recordingChunksRef.current = []
+  }, [])
+
+  const releaseLiveAudio = useCallback(() => {
+    releaseCaptureAudio()
+    voicePlaybackSourcesRef.current.forEach((source) => source.stop())
+    voicePlaybackSourcesRef.current.clear()
+    if (voicePlaybackContextRef.current) {
+      void voicePlaybackContextRef.current.close()
+      voicePlaybackContextRef.current = null
+    }
+    nextPlaybackTimeRef.current = 0
+  }, [releaseCaptureAudio])
+
+  const finishVoiceTurnIfReady = useCallback(() => {
+    if (
+      !voiceTurnCompleteRef.current
+      || voicePlaybackSourcesRef.current.size
+    ) return
+    setIsSpeaking(false)
+    setIsSending(false)
+    setVoiceStatus(
+      voiceTurnHasAudioRef.current
+        ? 'Reply complete. Tap Speak to EduPilot to ask again.'
+        : 'No spoken audio was received. Tap Speak to EduPilot to try again.',
+    )
+  }, [])
+
+  const endLiveVoiceSession = useCallback(() => {
+    voiceStartTokenRef.current += 1
+    voiceReadyRejectRef.current?.(new Error('Voice session closed.'))
+    voiceReadyRejectRef.current = null
+    voiceReadyResolveRef.current = null
+    const socket = voiceSocketRef.current
+    voiceSocketRef.current = null
+    if (socket?.readyState === window.WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: 'close' }))
+      socket.close(1000)
+    } else {
+      socket?.close()
+    }
+    releaseLiveAudio()
+    voiceSessionContextRef.current = null
+    setIsVoiceConnecting(false)
+    setIsVoiceConnected(false)
+    setIsRecording(false)
+    setIsSending(false)
+    setIsSpeaking(false)
+    setVoiceStatus('Voice session ended.')
+  }, [releaseLiveAudio])
+
+  const sendLiveVoiceTurn = useCallback(() => {
+    const socket = voiceSocketRef.current
+    if (!isRecording || socket?.readyState !== window.WebSocket.OPEN) return
+
+    const audioChunks = [...recordingChunksRef.current]
+    releaseCaptureAudio()
+    setIsRecording(false)
+    if (!audioChunks.length) {
+      setVoiceStatus('No audio was recorded. Tap Speak to try again.')
       return
     }
 
-    const selection = context.selection
-    const controller = new AbortController()
-    activeRequestRef.current = controller
-    setIsSending(true)
-    setVoiceStatus('Transcribing your question and preparing a spoken reply…')
-
-    const formData = new FormData()
-    formData.append('audio', blob, 'voice-message')
-    formData.append('conversation_id', conversationId)
-    formData.append('branch_id', String(branchId))
-    formData.append('provider', selection.provider)
-    formData.append('model', selection.model)
-    console.info('[voice] Sending recording to backend.', {
-      conversationId,
-      bytes: blob.size,
-      mimeType: blob.type || 'unknown',
-    })
-    const requestStartedAt = performance.now()
-    const timeout = setTimeout(
-      () => controller.abort(),
-      VOICE_REQUEST_TIMEOUT_MS,
-    )
-
     try {
-      const response = await fetch(VOICE_ENDPOINT, {
-        method: 'POST',
-        body: formData,
-        signal: controller.signal,
-      })
-      const result = await response.json().catch(() => ({}))
-      const requestId = response.headers.get('x-request-id')
-      console.info('[voice] Backend HTTP response received.', {
-        requestId,
-        status: response.status,
-        elapsedMs: Math.round(performance.now() - requestStartedAt),
-      })
-      if (!response.ok) {
-        console.error('[voice] Backend rejected the recording.', {
-          requestId,
-          status: response.status,
-          detail: result.detail || 'No error detail returned.',
-          endpoint: VOICE_ENDPOINT,
-        })
-        if (response.status === 404) {
-          throw new Error(
-            'The backend does not have POST /api/voice yet. Deploy the latest server version, then try again.',
-          )
-        }
-        throw new Error(result.detail || `The request failed (${response.status}).`)
-      }
-      const traceId = typeof result.trace_id === 'string' ? result.trace_id : 'unknown'
-      if (
-        typeof result.transcription !== 'string'
-        || !result.transcription.trim()
-        || typeof result.answer !== 'string'
-        || !result.answer.trim()
-      ) {
-        throw new Error('The voice assistant returned an incomplete response.')
-      }
-      console.info('[voice] Backend response received.', {
-        traceId,
-        transcriptionChars: result.transcription.length,
-        answerChars: result.answer.length,
-        audioAvailable: typeof result.audio_base64 === 'string'
-          && result.audio_base64.length > 0,
-      })
-
-      let audioUrl = null
-      if (typeof result.audio_base64 === 'string' && result.audio_base64) {
-        const audioBytes = Uint8Array.from(
-          atob(result.audio_base64),
-          (character) => character.charCodeAt(0),
-        )
-        audioUrl = URL.createObjectURL(
-          new Blob([audioBytes], { type: 'audio/wav' }),
-        )
-        audioUrlsRef.current.add(audioUrl)
-        setVoiceAudioUrl(audioUrl)
-      } else {
-        setVoiceAudioUrl('')
-      }
-
-      recordModelUsage(conversationId, selection, result.usage)
-      setConversations((current) => current.map((conversation) => (
-        conversation.conversation_id === conversationId
-          ? {
-            ...conversation,
-            title: conversation.messages.length === 0
-              ? result.transcription.slice(0, 255)
-              : conversation.title,
-            conversation_history: [
-              ...context.history,
-              { role: 'user', content: result.transcription },
-              { role: 'assistant', content: result.answer },
-            ],
-          }
-          : conversation
-      )))
-
-      if (audioUrl) {
-        setVoiceStatus('Playing the assistant’s reply…')
-        playVoiceResponse(audioUrl, traceId)
-      } else if (!speakVoiceFallback(result.answer, traceId)) {
-        setVoiceStatus(
-          result.speech_error || 'The assistant replied without audio.',
-        )
-      }
+      voiceTurnCompleteRef.current = false
+      voiceTurnHasAudioRef.current = false
+      setIsSending(true)
+      setVoiceStatus('Sending your question…')
+      audioChunks.forEach((chunk) => socket.send(chunk))
+      socket.send(JSON.stringify({ type: 'send_turn' }))
     } catch (error) {
-      const message = controller.signal.aborted
-        ? 'The voice request took too long or was cancelled. Please try again.'
-        : error instanceof TypeError
-          ? 'Could not connect to the voice service. Check that the backend is running.'
-          : error.message || 'The voice request failed. Please try again.'
-      console.error('[voice] Voice request failed.', {
-        conversationId,
-        error: message,
-      })
-      setVoiceStatus(message)
-    } finally {
-      clearTimeout(timeout)
-      if (activeRequestRef.current === controller) {
-        activeRequestRef.current = null
-        setIsSending(false)
-      }
+      setIsSending(false)
+      setVoiceStatus(error.message || 'Could not send your question. Try again.')
     }
-  }, [
-    branchId,
-    playVoiceResponse,
-    recordModelUsage,
-    speakVoiceFallback,
-  ])
+  }, [isRecording, releaseCaptureAudio])
 
-  const startVoiceRecording = useCallback(async () => {
+  const startLiveVoiceRecording = useCallback(async () => {
     if (
       voiceStartingRef.current
       || isSending
       || isRecording
-      || !selectionReady
+      || isSpeaking
+      || !voiceReady
       || !activeConversationId
     ) return
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      setVoiceStatus('Voice recording is not supported by this browser.')
+    if (
+      !navigator.mediaDevices?.getUserMedia
+      || typeof window.AudioContext !== 'function'
+      || typeof window.WebSocket !== 'function'
+    ) {
+      setVoiceStatus('Live voice is not supported by this browser.')
       return
     }
 
+    const startToken = ++voiceStartTokenRef.current
     let stream
     voiceStartingRef.current = true
+    setIsVoiceConnecting(true)
     try {
       activeAudioRef.current?.pause()
       activeAudioRef.current = null
       activeSpeechRef.current = null
       window.speechSynthesis?.cancel()
       setIsSpeaking(false)
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      const preferredMimeType = [
-        'audio/webm;codecs=opus',
-        'audio/webm',
-        'audio/mp4',
-      ].find((mimeType) => MediaRecorder.isTypeSupported?.(mimeType))
-      const recorder = new MediaRecorder(
-        stream,
-        preferredMimeType ? { mimeType: preferredMimeType } : undefined,
-      )
-      recordingChunksRef.current = []
-      voiceContextRef.current = {
+      setVoicePlaybackError('')
+      voiceErrorRef.current = false
+      setVoiceStatus('Connecting to Gemini 3.8 Live…')
+
+      const context = voiceSessionContextRef.current ?? {
         conversationId: activeConversationId,
-        history: activeConversation?.conversation_history ?? [],
         selection: { ...modelSelection },
       }
-      recorder.ondataavailable = (event) => {
-        if (event.data.size) recordingChunksRef.current.push(event.data)
+      voiceSessionContextRef.current = context
+      if (!voicePlaybackContextRef.current) {
+        voicePlaybackContextRef.current = new window.AudioContext()
       }
-      recorder.onerror = () => {
-        stream.getTracks().forEach((track) => track.stop())
-        recorder.onstop = null
-        recorderRef.current = null
-        voiceContextRef.current = null
-        setIsRecording(false)
-        setVoiceStatus('Recording failed. Check your microphone and try again.')
-      }
-      recorder.onstop = () => {
-        stream.getTracks().forEach((track) => track.stop())
-        recorderRef.current = null
-        setIsRecording(false)
-        const recording = new Blob(recordingChunksRef.current, {
-          type: recorder.mimeType || 'audio/webm',
+      await voicePlaybackContextRef.current.resume()
+      if (startToken !== voiceStartTokenRef.current) return
+
+      let socket = voiceSocketRef.current
+      if (!socket) {
+        const websocketBase = API_BASE_URL || window.location.origin
+        const url = new URL('/api/voice/live', websocketBase)
+        url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+        url.searchParams.set('conversation_id', context.conversationId)
+        url.searchParams.set('branch_id', branchId)
+        url.searchParams.set('provider', context.selection.provider)
+        url.searchParams.set('model', context.selection.model)
+        socket = new window.WebSocket(url)
+        socket.binaryType = 'arraybuffer'
+        voiceSocketRef.current = socket
+
+        let sessionReady = false
+        let resolveSessionReady
+        let rejectSessionReady
+        const serverReady = new Promise((resolve, reject) => {
+          resolveSessionReady = resolve
+          rejectSessionReady = reject
         })
-        recordingChunksRef.current = []
-        const context = voiceContextRef.current
-        voiceContextRef.current = null
-        if (recording.size) {
-          void sendVoice(recording, context)
-        } else {
-          setVoiceStatus('No audio was recorded. Please try again.')
+        void serverReady.catch(() => {})
+        voiceReadyResolveRef.current = () => {
+          sessionReady = true
+          resolveSessionReady()
+          voiceReadyResolveRef.current = null
+          voiceReadyRejectRef.current = null
         }
+        voiceReadyRejectRef.current = (error) => {
+          rejectSessionReady(error)
+          voiceReadyResolveRef.current = null
+          voiceReadyRejectRef.current = null
+        }
+
+        socket.onmessage = (event) => {
+          let message
+          try {
+            message = JSON.parse(event.data)
+          } catch (error) {
+            if (!(error instanceof SyntaxError)) throw error
+            console.error('[voice] Live service returned invalid JSON.', error)
+            setVoiceStatus('The live voice service returned an invalid response.')
+            return
+          }
+
+          if (message.type === 'ready') {
+            setIsVoiceConnected(true)
+            setVoiceStatus('Connected. Starting microphone…')
+            voiceReadyResolveRef.current?.()
+            return
+          }
+          if (message.type === 'agent_status') {
+            setIsSending(true)
+            setVoiceStatus('Checking with the school assistant…')
+            return
+          }
+          if (message.type === 'input_transcription') return
+          if (message.type === 'output_transcription') {
+            setVoiceStatus('EduPilot is replying…')
+            return
+          }
+          if (message.type === 'exchange') {
+            const userMessageId = createMessageId()
+            recordModelUsage(context.conversationId, context.selection, message.usage)
+            setConversations((current) => current.map((conversation) => (
+              conversation.conversation_id === context.conversationId
+                ? {
+                  ...conversation,
+                  title: conversation.messages.length === 0
+                    ? message.query.slice(0, 255)
+                    : conversation.title,
+                  conversation_history: [
+                    ...(conversation.conversation_history ?? []),
+                    { role: 'user', content: message.query },
+                    { role: 'assistant', content: message.answer },
+                  ],
+                  messages: [...conversation.messages, {
+                    id: userMessageId,
+                    role: 'user',
+                    content: message.query,
+                    provider: message.provider,
+                    model: message.model,
+                  }],
+                }
+                : conversation
+            )))
+            shouldAutoScrollRef.current = true
+            setVoiceStatus('EduPilot is preparing a spoken reply…')
+            return
+          }
+          if (message.type === 'audio') {
+            const playbackContext = voicePlaybackContextRef.current
+            if (!playbackContext || typeof message.data !== 'string') return
+            const audioBytes = Uint8Array.from(
+              atob(message.data),
+              (character) => character.charCodeAt(0),
+            )
+            const sampleCount = Math.floor(audioBytes.byteLength / 2)
+            if (!sampleCount) return
+            const declaredSampleRate = Number(
+              message.mime_type?.match(/rate=(\d+)/i)?.[1],
+            )
+            const sampleRate = Number.isFinite(declaredSampleRate)
+              && declaredSampleRate > 0
+              ? declaredSampleRate
+              : 24000
+            const pcm = new DataView(
+              audioBytes.buffer,
+              audioBytes.byteOffset,
+              audioBytes.byteLength,
+            )
+            const audioBuffer = playbackContext.createBuffer(
+              1,
+              sampleCount,
+              sampleRate,
+            )
+            const channel = audioBuffer.getChannelData(0)
+            for (let index = 0; index < sampleCount; index += 1) {
+              channel[index] = pcm.getInt16(index * 2, true) / 32768
+            }
+            if (playbackContext.state !== 'running') {
+              void playbackContext.resume().catch((error) => {
+                console.error('[voice] Could not resume audio playback.', error)
+                setVoicePlaybackError('Your browser could not play the spoken reply.')
+                setVoiceStatus('Audio playback was blocked by the browser.')
+              })
+            }
+            const sourceNode = playbackContext.createBufferSource()
+            sourceNode.buffer = audioBuffer
+            sourceNode.connect(playbackContext.destination)
+            const startAt = Math.max(
+              playbackContext.currentTime,
+              nextPlaybackTimeRef.current,
+            )
+            nextPlaybackTimeRef.current = startAt + audioBuffer.duration
+            voicePlaybackSourcesRef.current.add(sourceNode)
+            sourceNode.onended = () => {
+              voicePlaybackSourcesRef.current.delete(sourceNode)
+              finishVoiceTurnIfReady()
+            }
+            sourceNode.start(startAt)
+            voiceTurnHasAudioRef.current = true
+            setIsSpeaking(true)
+            setVoiceStatus('EduPilot is speaking…')
+            return
+          }
+          if (message.type === 'turn_complete') {
+            voiceTurnCompleteRef.current = true
+            finishVoiceTurnIfReady()
+            return
+          }
+          if (message.type === 'error') {
+            voiceErrorRef.current = true
+            setIsSending(false)
+            setVoiceStatus(message.message || 'The live voice service failed.')
+            if (!sessionReady) {
+              voiceReadyRejectRef.current?.(
+                new Error(message.message || 'The live voice service failed.'),
+              )
+            }
+            return
+          }
+          console.warn('[voice] Ignoring unknown live event.', message.type)
+        }
+
+        socket.onclose = (event) => {
+          if (voiceSocketRef.current !== socket) return
+          voiceSocketRef.current = null
+          if (!sessionReady) {
+            voiceReadyRejectRef.current?.(
+              new Error('The live voice connection ended before it was ready.'),
+            )
+          }
+          releaseLiveAudio()
+          voiceSessionContextRef.current = null
+          setIsVoiceConnecting(false)
+          setIsVoiceConnected(false)
+          setIsRecording(false)
+          setIsSending(false)
+          setIsSpeaking(false)
+          if (event.code !== 1000 && !voiceErrorRef.current) {
+            setVoiceStatus('The live voice connection ended. Reopen voice to try again.')
+          }
+        }
+        socket.onerror = () => {
+          voiceErrorRef.current = true
+          if (!sessionReady) {
+            voiceReadyRejectRef.current?.(
+              new Error('Could not connect to the live voice service.'),
+            )
+          } else {
+            setVoiceStatus('Could not connect to the live voice service.')
+          }
+        }
+
+        await new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => {
+            reject(new Error('The live voice connection timed out.'))
+          }, 35000)
+          socket.addEventListener('open', () => {
+            clearTimeout(timeout)
+            resolve()
+          }, { once: true })
+          socket.addEventListener('error', () => {
+            clearTimeout(timeout)
+            reject(new Error('Could not connect to the live voice service.'))
+          }, { once: true })
+        })
+        await serverReady
+      } else if (socket.readyState !== window.WebSocket.OPEN) {
+        throw new Error('The live voice session is no longer connected.')
       }
-      recorder.start()
-      recorderRef.current = recorder
+      if (startToken !== voiceStartTokenRef.current) return
+
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      })
+      if (startToken !== voiceStartTokenRef.current) {
+        stream.getTracks().forEach((track) => track.stop())
+        return
+      }
+      voiceStreamRef.current = stream
+      const captureContext = new window.AudioContext()
+      voiceContextRef.current = captureContext
+      await captureContext.resume()
+      if (startToken !== voiceStartTokenRef.current) return
+      const source = captureContext.createMediaStreamSource(stream)
+      const processor = captureContext.createScriptProcessor(4096, 1, 1)
+      voiceSourceRef.current = source
+      voiceProcessorRef.current = processor
+      recordingChunksRef.current = []
+      source.connect(processor)
+      processor.connect(captureContext.destination)
+      processor.onaudioprocess = (event) => {
+        const output = event.outputBuffer.getChannelData(0)
+        output.fill(0)
+        recordingChunksRef.current.push(
+          floatToPcm16(
+            event.inputBuffer.getChannelData(0),
+            captureContext.sampleRate,
+          ),
+        )
+      }
+      voiceTurnCompleteRef.current = false
+      setIsVoiceConnecting(false)
+      setIsVoiceConnected(true)
       setIsRecording(true)
-      setVoiceStatus('Listening… Ask your question, then tap stop.')
-      console.info('[voice] Microphone recording started.')
+      setVoiceStatus('Listening — speak, then tap Send question.')
+      console.info('[voice] Listening for a voice turn.', {
+        conversationId: context.conversationId,
+        model: voiceModel.live_model,
+      })
     } catch (error) {
+      if (startToken !== voiceStartTokenRef.current) return
       stream?.getTracks().forEach((track) => track.stop())
+      voiceReadyRejectRef.current?.(error)
+      voiceReadyRejectRef.current = null
+      voiceReadyResolveRef.current = null
+      const socket = voiceSocketRef.current
+      voiceSocketRef.current = null
+      socket?.close()
+      releaseLiveAudio()
+      voiceSessionContextRef.current = null
+      setIsRecording(false)
+      setIsVoiceConnecting(false)
+      setIsVoiceConnected(false)
       setVoiceStatus(
         error instanceof DOMException && error.name === 'NotAllowedError'
           ? 'Microphone access was denied. Allow microphone access and try again.'
-          : 'Could not start recording. Check your microphone and try again.',
+          : error.message || 'Could not start live voice. Check your microphone and try again.',
+      )
+    } finally {
+      voiceStartingRef.current = false
+    }
+  }, [
+    activeConversationId,
+    branchId,
+    finishVoiceTurnIfReady,
+    isRecording,
+    isSending,
+    isSpeaking,
+    modelSelection,
+    recordModelUsage,
+    releaseLiveAudio,
+    voiceModel,
+    voiceReady,
+  ])
+
+  const startSeparateVoiceRecording = useCallback(async () => {
+    if (
+      voiceStartingRef.current
+      || isSending
+      || isRecording
+      || isSpeaking
+      || !voiceReady
+      || !activeConversationId
+    ) return
+    if (
+      !navigator.mediaDevices?.getUserMedia
+      || typeof window.AudioContext !== 'function'
+    ) {
+      setVoiceStatus('Voice recording is not supported by this browser.')
+      return
+    }
+
+    const startToken = ++voiceStartTokenRef.current
+    let stream
+    voiceStartingRef.current = true
+    setIsVoiceConnecting(true)
+    setVoiceStatus('Starting your microphone…')
+    try {
+      activeAudioRef.current?.pause()
+      activeAudioRef.current = null
+      activeSpeechRef.current = null
+      window.speechSynthesis?.cancel()
+      setVoicePlaybackError('')
+      voiceErrorRef.current = false
+      const previousContext = voiceSessionContextRef.current
+      voiceSessionContextRef.current = {
+        conversationId: activeConversationId,
+        selection: { ...modelSelection },
+        conversationHistory: previousContext?.conversationId === activeConversationId
+          ? previousContext.conversationHistory
+          : activeConversation?.conversation_history ?? [],
+      }
+      if (!voicePlaybackContextRef.current) {
+        voicePlaybackContextRef.current = new window.AudioContext()
+      }
+      await voicePlaybackContextRef.current.resume()
+      if (startToken !== voiceStartTokenRef.current) return
+
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      })
+      if (startToken !== voiceStartTokenRef.current) {
+        stream.getTracks().forEach((track) => track.stop())
+        return
+      }
+      voiceStreamRef.current = stream
+      const captureContext = new window.AudioContext()
+      voiceContextRef.current = captureContext
+      await captureContext.resume()
+      if (startToken !== voiceStartTokenRef.current) return
+
+      const source = captureContext.createMediaStreamSource(stream)
+      const processor = captureContext.createScriptProcessor(4096, 1, 1)
+      voiceSourceRef.current = source
+      voiceProcessorRef.current = processor
+      recordingChunksRef.current = []
+      source.connect(processor)
+      processor.connect(captureContext.destination)
+      processor.onaudioprocess = (event) => {
+        event.outputBuffer.getChannelData(0).fill(0)
+        recordingChunksRef.current.push(
+          floatToPcm16(
+            event.inputBuffer.getChannelData(0),
+            captureContext.sampleRate,
+          ),
+        )
+      }
+      setIsVoiceConnecting(false)
+      setIsVoiceConnected(true)
+      setIsRecording(true)
+      setVoiceStatus('Listening — speak, then tap Send question.')
+      console.info('[voice] Recording a question for transcription.', {
+        conversationId: activeConversationId,
+      })
+    } catch (error) {
+      if (startToken !== voiceStartTokenRef.current) return
+      stream?.getTracks().forEach((track) => track.stop())
+      releaseCaptureAudio()
+      setIsVoiceConnecting(false)
+      setIsVoiceConnected(false)
+      setIsRecording(false)
+      setVoiceStatus(
+        error instanceof DOMException && error.name === 'NotAllowedError'
+          ? 'Microphone access was denied. Allow microphone access and try again.'
+          : error.message || 'Could not start recording. Check your microphone and try again.',
       )
     } finally {
       voiceStartingRef.current = false
@@ -1016,35 +1418,173 @@ function ChatApp() {
     activeConversationId,
     isRecording,
     isSending,
+    isSpeaking,
     modelSelection,
-    selectionReady,
-    sendVoice,
+    releaseCaptureAudio,
+    voiceReady,
   ])
 
-  const stopVoiceRecording = useCallback(() => {
-    if (recorderRef.current?.state === 'recording') {
-      console.info('[voice] Microphone recording stopped by user.')
-      recorderRef.current.stop()
+  const sendSeparateVoiceTurn = useCallback(async () => {
+    if (!isRecording) return
+    const startToken = voiceStartTokenRef.current
+    const context = voiceSessionContextRef.current
+    const audioChunks = [...recordingChunksRef.current]
+    releaseCaptureAudio()
+    setIsRecording(false)
+    if (!audioChunks.length) {
+      setVoiceStatus('No audio was recorded. Tap Speak to try again.')
+      return
     }
-  }, [])
+    if (!context) {
+      setVoiceStatus('Voice session expired. Close it and try again.')
+      return
+    }
+
+    const controller = new AbortController()
+    voiceRequestRef.current = controller
+    setIsSending(true)
+    setVoiceStatus('Transcribing your question and preparing a spoken reply…')
+    try {
+      const formData = new FormData()
+      formData.append('audio', pcmChunksToWav(audioChunks), 'voice-question.wav')
+      formData.append('conversation_id', String(context.conversationId))
+      formData.append('branch_id', String(branchId))
+      formData.append('provider', context.selection.provider)
+      formData.append('model', context.selection.model)
+      formData.append(
+        'conversation_history',
+        JSON.stringify(context.conversationHistory ?? []),
+      )
+
+      const response = await fetch(VOICE_ENDPOINT, {
+        method: 'POST',
+        body: formData,
+        signal: controller.signal,
+      })
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(result.detail || `The voice request failed (${response.status}).`)
+      }
+      if (startToken !== voiceStartTokenRef.current) return
+      if (typeof result.transcription !== 'string' || !result.transcription.trim()) {
+        throw new Error('Speech recognition returned an empty transcription.')
+      }
+      if (typeof result.answer !== 'string' || !result.answer.trim()) {
+        throw new Error('The school assistant returned an empty answer.')
+      }
+
+      const userMessageId = createMessageId()
+      const conversationHistory = [
+        ...(context.conversationHistory ?? []),
+        { role: 'user', content: result.transcription },
+        { role: 'assistant', content: result.answer },
+      ]
+      context.conversationHistory = conversationHistory
+      setConversations((current) => current.map((conversation) => (
+        conversation.conversation_id === context.conversationId
+          ? {
+            ...conversation,
+            title: conversation.messages.length === 0
+              ? result.transcription.slice(0, 255)
+              : conversation.title,
+            conversation_history: conversationHistory,
+            messages: [...conversation.messages, {
+              id: userMessageId,
+              role: 'user',
+              content: result.transcription,
+              provider: context.selection.provider,
+              model: context.selection.model,
+            }],
+          }
+          : conversation
+      )))
+      shouldAutoScrollRef.current = true
+      recordModelUsage(context.conversationId, context.selection, result.usage)
+
+      if (result.speech_error || typeof result.audio_base64 !== 'string') {
+        setIsSending(false)
+        setVoicePlaybackError(
+          result.speech_error || 'The spoken reply did not contain audio.',
+        )
+        setVoiceStatus('The answer is ready, but its audio could not be played.')
+        return
+      }
+
+      const audioBytes = Uint8Array.from(
+        atob(result.audio_base64),
+        (character) => character.charCodeAt(0),
+      )
+      try {
+        await playGeneratedVoiceResponse(audioBytes, result.trace_id, startToken)
+      } catch (error) {
+        if (startToken !== voiceStartTokenRef.current) return
+        setVoicePlaybackError('The spoken reply could not be played.')
+        setVoiceStatus(error.message || 'Audio playback failed.')
+      }
+      setIsSending(false)
+    } catch (error) {
+      if (startToken === voiceStartTokenRef.current && !controller.signal.aborted) {
+        setIsSending(false)
+        setVoiceStatus(error.message || 'Could not process your voice question.')
+      }
+    } finally {
+      if (voiceRequestRef.current === controller) {
+        voiceRequestRef.current = null
+      }
+    }
+  }, [
+    branchId,
+    isRecording,
+    playGeneratedVoiceResponse,
+    recordModelUsage,
+    releaseCaptureAudio,
+  ])
+
+  const startVoiceRecording = useCallback(() => (
+    VOICE_PIPELINE === 'live'
+      ? startLiveVoiceRecording()
+      : startSeparateVoiceRecording()
+  ), [startLiveVoiceRecording, startSeparateVoiceRecording])
+
+  const sendVoiceTurn = useCallback(() => (
+    VOICE_PIPELINE === 'live'
+      ? sendLiveVoiceTurn()
+      : sendSeparateVoiceTurn()
+  ), [sendLiveVoiceTurn, sendSeparateVoiceTurn])
 
   const openVoiceMode = useCallback(() => {
     setIsVoiceModeOpen(true)
     setVoicePlaybackError('')
-    setVoiceAudioUrl('')
     setVoiceStatus('Starting your microphone…')
     void startVoiceRecording()
   }, [startVoiceRecording])
 
   const closeVoiceMode = useCallback(() => {
-    activeAudioRef.current?.pause()
+    voiceStartTokenRef.current += 1
+    voiceRequestRef.current?.abort()
+    voiceRequestRef.current = null
+    const activeAudio = activeAudioRef.current
+    activeAudio?.pause()
+    if (activeAudio?.src.startsWith('blob:')) {
+      URL.revokeObjectURL(activeAudio.src)
+    }
     activeAudioRef.current = null
-    activeSpeechRef.current = null
-    window.speechSynthesis?.cancel()
-    setIsSpeaking(false)
-    setVoiceStatus('')
+    voiceReadyRejectRef.current?.(new Error('Voice session closed.'))
+    voiceReadyRejectRef.current = null
+    voiceReadyResolveRef.current = null
+    if (voiceSocketRef.current) endLiveVoiceSession()
+    else {
+      releaseLiveAudio()
+      voiceSessionContextRef.current = null
+      setIsVoiceConnecting(false)
+      setIsVoiceConnected(false)
+      setIsRecording(false)
+      setIsSending(false)
+      setIsSpeaking(false)
+      setVoiceStatus('')
+    }
     setIsVoiceModeOpen(false)
-  }, [])
+  }, [endLiveVoiceSession, releaseLiveAudio])
 
   const startNewChat = async () => {
     if (isCreatingConversation) return
@@ -1186,6 +1726,7 @@ function ChatApp() {
     try {
       const catalog = await checkApi()
       setModelProviders(catalog.providers)
+      setVoiceModel(catalog.voice_model)
       setModelSelection((current) => getModelSelection(catalog, current))
       setModelCatalogLoaded(true)
       setApiStatus('online')
@@ -1235,24 +1776,30 @@ function ChatApp() {
     online: 'API connected',
     offline: 'API offline',
   }[apiStatus]
-  const voiceStage = isRecording
-    ? 'listening'
+  const voiceStage = isSpeaking
+    ? 'speaking'
     : isSending
       ? 'thinking'
-      : isSpeaking
-        ? 'speaking'
-        : 'ready'
+      : isRecording
+        ? 'listening'
+        : isVoiceConnecting
+          ? 'connecting'
+          : 'ready'
   const voiceHeading = {
     listening: 'I’m listening',
     thinking: 'Thinking through your question',
     speaking: 'EduPilot is speaking',
+    connecting: 'Preparing your microphone',
     ready: 'Talk to EduPilot',
   }[voiceStage]
   const voiceInstruction = {
-    listening: 'Ask your question, then tap the button to send it.',
-    thinking: 'Your voice question is with the school assistant.',
-    speaking: 'Listen to the spoken answer.',
-    ready: 'Tap the microphone and speak naturally.',
+    listening: 'Speak your question, then tap Send question.',
+    thinking: 'Transcribing your question and preparing a spoken reply.',
+    speaking: 'Listen to the answer. You can ask another question when it finishes.',
+    connecting: 'Allow microphone access to begin speaking.',
+    ready: isVoiceConnected
+      ? 'Tap Speak to EduPilot to ask another question.'
+      : 'Tap Speak to EduPilot to connect and ask a question.',
   }[voiceStage]
 
   return (
@@ -1623,6 +2170,7 @@ function ChatApp() {
                             type="button"
                             onClick={() => playVoiceResponse(
                               message.audioUrl,
+                              activeConversation,
                               activeConversationId,
                               message.id,
                             )}
@@ -1726,10 +2274,12 @@ function ChatApp() {
                   type="button"
                   className="voice-record-button"
                   disabled={
-                    isSending || !selectionReady || !activeConversationId
+                    isSending || !voiceReady || !activeConversationId
                   }
                   aria-label="Start a voice conversation"
-                  title="Talk with EduPilot"
+                  title={voiceReady
+                    ? `Talk with EduPilot using ${voiceModel.name}`
+                    : 'Configure Gemini and a text-agent provider to enable live voice'}
                   onClick={openVoiceMode}
                 >
                   <Icon name="microphone" size={16} />
@@ -1799,14 +2349,15 @@ function ChatApp() {
               <header className="voice-mode-header">
                 <div className="voice-mode-brand">
                   <img src="/agent-logo.png" alt="" />
-                  <span>EduPilot voice</span>
+                  <span>
+                    EduPilot voice · {voiceModel?.name ?? 'Gemini Transcribe + Flash TTS'}
+                  </span>
                 </div>
                 <button
                   type="button"
                   className="icon-button"
                   aria-label="Close voice mode"
                   title="Close voice mode"
-                  disabled={isRecording || isSending}
                   onClick={closeVoiceMode}
                 >
                   <Icon name="close" />
@@ -1829,15 +2380,17 @@ function ChatApp() {
               </div>
               <button
                 type="button"
-                className={`voice-mode-microphone voice-mode-microphone-${voiceStage}`}
+                className={`voice-mode-microphone ${isRecording ? 'voice-mode-microphone-send' : ''} voice-mode-microphone-${voiceStage}`}
                 disabled={
-                  isSending
-                  || (!isRecording && (!selectionReady || !activeConversationId))
+                  isVoiceConnecting
+                  || isSending
+                  || isSpeaking
+                  || (!isRecording && (!voiceReady || !activeConversationId))
                 }
-                aria-label={isRecording ? 'Stop and send voice question' : 'Start speaking'}
-                onClick={isRecording ? stopVoiceRecording : startVoiceRecording}
+                aria-label={isRecording ? 'Send question' : 'Speak to EduPilot'}
+                onClick={isRecording ? sendVoiceTurn : startVoiceRecording}
               >
-                <Icon name={isRecording ? 'stop' : 'microphone'} size={21} />
+                <Icon name={isRecording ? 'send' : 'microphone'} size={21} />
                 <span>{isRecording ? 'Send question' : 'Speak to EduPilot'}</span>
               </button>
               {voiceStatus && (
@@ -1848,18 +2401,16 @@ function ChatApp() {
                   {voicePlaybackError}
                 </p>
               )}
-              {voicePlaybackError && voiceAudioUrl && (
-                <button
-                  type="button"
-                  className="voice-mode-replay"
-                  onClick={() => playVoiceResponse(voiceAudioUrl, 'retry')}
-                >
-                  Play the spoken answer
-                </button>
-              )}
               <p className="voice-mode-privacy">
-                Your question and answer stay out of the chat transcript on this screen.
+                Your recognized question is saved; EduPilot replies by voice.
               </p>
+              <button
+                type="button"
+                className="voice-mode-close-session"
+                onClick={closeVoiceMode}
+              >
+                Close session
+              </button>
             </section>
           </div>
         )}

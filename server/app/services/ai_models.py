@@ -8,6 +8,9 @@ load_dotenv()
 
 ProviderId = Literal["gemini", "groq"]
 MAX_OUTPUT_TOKENS = 2048
+LIVE_VOICE_MODEL_ID = "gemini-3.8-live"
+VOICE_TRANSCRIPTION_MODEL_ID = "gemini-3.5-transcribe"
+VOICE_TTS_MODEL_ID = "gemini-3.8-flash-tts"
 
 PROVIDER_OPTIONS = {
     "gemini": {
@@ -133,6 +136,17 @@ def get_model_catalog() -> dict:
     return {
         "default_provider": default_provider,
         "default_model": _default_model(default_provider),
+        "voice_model": {
+            "id": VOICE_TRANSCRIPTION_MODEL_ID,
+            "name": "Gemini 3.5 Transcribe + Gemini 3.8 Flash TTS",
+            "transcription_model": (
+                os.getenv("GEMINI_TRANSCRIBE_MODEL")
+                or VOICE_TRANSCRIPTION_MODEL_ID
+            ),
+            "tts_model": os.getenv("GEMINI_TTS_MODEL") or VOICE_TTS_MODEL_ID,
+            "live_model": LIVE_VOICE_MODEL_ID,
+            "configured": bool(os.getenv("GEMINI_API_KEY")),
+        },
         "providers": providers,
     }
 
