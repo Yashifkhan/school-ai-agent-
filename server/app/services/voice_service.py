@@ -11,6 +11,9 @@ from app.services.ai_models import (
     VOICE_TTS_MODEL_ID,
 )
 
+VOICE_API_TIMEOUT_MS = 15_000
+VOICE_API_RETRY_ATTEMPTS = 1
+
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -51,7 +54,15 @@ def transcribe_audio(
         len(audio_bytes),
         mime_type,
     )
-    client = genai.Client(api_key=_gemini_api_key())
+    client = genai.Client(
+        api_key=_gemini_api_key(),
+        http_options=types.HttpOptions(
+            timeout=VOICE_API_TIMEOUT_MS,
+            retry_options=types.HttpRetryOptions(
+                attempts=VOICE_API_RETRY_ATTEMPTS,
+            ),
+        ),
+    )
     audio_part = types.Part.from_bytes(data=audio_bytes, mime_type=mime_type)
     response = client.models.generate_content(
         model=model,
@@ -79,7 +90,13 @@ def generate_speech(text: str, trace_id: str = "untracked") -> bytes:
     )
     client = genai.Client(
         api_key=_gemini_api_key(),
-        http_options={"api_version": "v1beta"},
+        http_options=types.HttpOptions(
+            api_version="v1beta",
+            timeout=VOICE_API_TIMEOUT_MS,
+            retry_options=types.HttpRetryOptions(
+                attempts=VOICE_API_RETRY_ATTEMPTS,
+            ),
+        ),
     )
     response = client.interactions.create(
         model=model,

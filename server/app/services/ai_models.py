@@ -8,6 +8,8 @@ load_dotenv()
 
 ProviderId = Literal["gemini", "groq"]
 MAX_OUTPUT_TOKENS = 2048
+CHAT_API_TIMEOUT_SECONDS = 15
+CHAT_API_MAX_RETRIES = 0
 LIVE_VOICE_MODEL_ID = "gemini-3.8-live"
 VOICE_TRANSCRIPTION_MODEL_ID = "gemini-3.5-transcribe"
 VOICE_TTS_MODEL_ID = "gemini-3.8-flash-tts"
@@ -206,8 +208,8 @@ def _get_chat_model(provider: ProviderId, model: str):
             model=model,
             google_api_key=os.environ["GEMINI_API_KEY"],
             max_output_tokens=MAX_OUTPUT_TOKENS,
-            timeout=20,
-            max_retries=1,
+            timeout=CHAT_API_TIMEOUT_SECONDS,
+            max_retries=CHAT_API_MAX_RETRIES,
         )
 
     from langchain_groq import ChatGroq
@@ -216,6 +218,6 @@ def _get_chat_model(provider: ProviderId, model: str):
         model=model,
         api_key=os.environ["GROQ_API_KEY"],
         max_tokens=MAX_OUTPUT_TOKENS,
-        timeout=20,
-        max_retries=1,
+        timeout=CHAT_API_TIMEOUT_SECONDS,
+        max_retries=CHAT_API_MAX_RETRIES,
     )

@@ -69,6 +69,8 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
+MAX_AGENT_HISTORY_MESSAGES = 6
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -249,17 +251,19 @@ async def run_agent(
 
     usage_collector = TokenUsageCollector()
     logger.info(
-        "Agent trace [%s]: starting; history_messages=%d",
+        "Agent trace [%s]: starting; history_messages=%d context_messages=%d",
         conversation_id,
         len(conversation_history),
+        min(len(conversation_history), MAX_AGENT_HISTORY_MESSAGES),
     )
     started_at = time.perf_counter()
+    recent_history = conversation_history[-MAX_AGENT_HISTORY_MESSAGES:]
 
     async def invoke_graph(selected_provider: str, selected_model: str):
         return await agent_graph.ainvoke({
             "query": query,
             "source_results": Overwrite([]),
-            "conversation_history": conversation_history,
+            "conversation_history": recent_history,
             "provider": selected_provider,
             "model": selected_model,
             "conversation_id": conversation_id,

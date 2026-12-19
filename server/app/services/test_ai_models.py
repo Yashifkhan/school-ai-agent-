@@ -7,9 +7,16 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from app.agent.response_node import response_node
 from app.agent.nodes import classify_query
-from app.main import ChatRequest, chat
+from app.main import (
+    MAX_AGENT_HISTORY_MESSAGES,
+    ChatRequest,
+    chat,
+    run_agent,
+)
 from app.services.ai_models import (
     AIProviderNotConfigured,
+    CHAT_API_MAX_RETRIES,
+    CHAT_API_TIMEOUT_SECONDS,
     InvalidAISelection,
     MAX_OUTPUT_TOKENS,
     _get_chat_model,
@@ -145,8 +152,8 @@ class AIModelSelectionTests(unittest.TestCase):
             model="gemini-3.8-flash",
             google_api_key="gemini-key",
             max_output_tokens=MAX_OUTPUT_TOKENS,
-            timeout=20,
-            max_retries=1,
+            timeout=CHAT_API_TIMEOUT_SECONDS,
+            max_retries=CHAT_API_MAX_RETRIES,
         )
 
         with (
@@ -158,9 +165,36 @@ class AIModelSelectionTests(unittest.TestCase):
             model="openai/gpt-oss-20b",
             api_key="groq-key",
             max_tokens=MAX_OUTPUT_TOKENS,
-            timeout=20,
-            max_retries=1,
+            timeout=CHAT_API_TIMEOUT_SECONDS,
+            max_retries=CHAT_API_MAX_RETRIES,
         )
+
+    def test_agent_limits_history_sent_to_model_calls(self):
+        history = [
+            {"role": "user", "content": f"Question {index}"}
+            for index in range(MAX_AGENT_HISTORY_MESSAGES + 3)
+        ]
+
+        async def run():
+            graph = Mock()
+            graph.ainvoke = AsyncMock(return_value={"final_answer": "Answer"})
+            with patch("app.agent.graph.agent_graph", graph):
+                await run_agent(
+                    "Current question",
+                    "123",
+                    "gemini",
+                    "gemini-3.8-flash",
+                    history,
+                    1,
+                )
+
+            submitted_state = graph.ainvoke.await_args.args[0]
+            self.assertEqual(
+                submitted_state["conversation_history"],
+                history[-MAX_AGENT_HISTORY_MESSAGES:],
+            )
+
+        asyncio.run(run())
 
     def test_classifier_passes_runtime_callbacks_to_model(self):
         config = {"callbacks": [Mock()]}
