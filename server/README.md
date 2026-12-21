@@ -87,7 +87,11 @@ timeout.
 Uploaded audio is processed for the request and is not stored. Voice turns
 save recognized user questions, keep prior answers in the active client-side
 conversation context, and return answers as speech without saving them as chat
-messages.
+messages. Voice logs use the request trace ID and report elapsed time for audio
+upload reading, speech-to-text, agent context/database work, the agent response,
+text-to-speech, audio encoding, and the complete HTTP request. The browser
+console reports recording/encoding, request/response parsing, audio decoding,
+and playback durations using that same trace ID.
 
 The `chats` and `messages` tables must exist in PostgreSQL using the supplied
 schema. Creating a chat requires a `branch_id`; its database-generated numeric

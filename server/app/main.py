@@ -137,7 +137,7 @@ async def trace_voice_http_request(request: Request, call_next):
 
     response.headers["X-Request-ID"] = request_id
     logger.info(
-        "Voice HTTP [%s]: response sent; status=%d elapsed=%.2fs",
+        "Voice HTTP [%s]: response sent; status=%d elapsed=%.3fs",
         request_id,
         response.status_code,
         time.perf_counter() - started_at,
@@ -666,10 +666,17 @@ async def voice_chat(
             detail="Unsupported audio format. Use WebM, WAV, MP4, OGG, MP3, or FLAC.",
         )
 
+    audio_read_started_at = time.perf_counter()
     try:
         audio_bytes = await audio.read(MAX_VOICE_UPLOAD_BYTES + 1)
     finally:
         await audio.close()
+    logger.info(
+        "Voice trace [%s]: audio read completed; bytes=%d elapsed=%.3fs",
+        trace_id,
+        len(audio_bytes),
+        time.perf_counter() - audio_read_started_at,
+    )
 
     if not audio_bytes:
         logger.warning("Voice trace [%s]: request rejected; empty audio.", trace_id)
@@ -695,6 +702,7 @@ async def voice_chat(
         len(audio_bytes),
         mime_type,
     )
+    transcription_started_at = time.perf_counter()
     try:
         transcription = await asyncio.to_thread(
             transcribe_audio,
@@ -703,11 +711,22 @@ async def voice_chat(
             trace_id,
         )
     except Exception as error:
-        logger.exception("Voice trace [%s]: Gemini STT request failed.", trace_id)
+        logger.exception(
+            "Voice trace [%s]: Gemini STT request failed; elapsed=%.3fs",
+            trace_id,
+            time.perf_counter() - transcription_started_at,
+        )
         raise HTTPException(
             status_code=503,
             detail="Speech recognition is temporarily unavailable.",
         ) from error
+    logger.info(
+        "Voice trace [%s]: speech-to-text completed; transcript_chars=%d "
+        "elapsed=%.3fs",
+        trace_id,
+        len(transcription),
+        time.perf_counter() - transcription_started_at,
+    )
 
     if not transcription.strip():
         logger.warning(
@@ -729,6 +748,7 @@ async def voice_chat(
             detail="The transcribed question exceeds the 2000 character limit.",
         )
 
+    context_started_at = time.perf_counter()
     logger.info(
         "Voice trace [%s]: sending transcription to the chat agent; chars=%d",
         trace_id,
@@ -781,6 +801,13 @@ async def voice_chat(
             detail="The recognized question could not be saved.",
         ) from error
 
+    logger.info(
+        "Voice trace [%s]: agent context loaded and question saved; "
+        "elapsed=%.3fs",
+        trace_id,
+        time.perf_counter() - context_started_at,
+    )
+    agent_started_at = time.perf_counter()
     try:
         answer, usage = await run_agent(
             transcription,
@@ -791,35 +818,61 @@ async def voice_chat(
             branch_id,
         )
     except Exception as error:
-        logger.exception("Voice trace [%s]: chat agent request failed.", trace_id)
+        logger.exception(
+            "Voice trace [%s]: chat agent request failed; elapsed=%.3fs",
+            trace_id,
+            time.perf_counter() - agent_started_at,
+        )
         raise HTTPException(
             status_code=503,
             detail="The AI agent is temporarily unavailable.",
         ) from error
     logger.info(
-        "Voice trace [%s]: chat agent response received; answer_chars=%d",
+        "Voice trace [%s]: chat agent response received; answer_chars=%d "
+        "elapsed=%.3fs",
         trace_id,
         len(answer),
+        time.perf_counter() - agent_started_at,
     )
 
     audio_base64 = None
     speech_error = None
+    speech_started_at = time.perf_counter()
     try:
         speech_bytes = await asyncio.to_thread(
             generate_speech,
             answer,
             trace_id,
         )
+        base64_started_at = time.perf_counter()
         audio_base64 = base64.b64encode(speech_bytes).decode("ascii")
+        logger.info(
+            "Voice trace [%s]: speech audio encoded for response; "
+            "audio_bytes=%d base64_chars=%d elapsed=%.3fs",
+            trace_id,
+            len(speech_bytes),
+            len(audio_base64),
+            time.perf_counter() - base64_started_at,
+        )
     except Exception:
-        logger.exception("Voice trace [%s]: Gemini TTS request failed.", trace_id)
+        logger.exception(
+            "Voice trace [%s]: Gemini TTS request failed; elapsed=%.3fs",
+            trace_id,
+            time.perf_counter() - speech_started_at,
+        )
         speech_error = (
             "The answer is ready, but audio generation is temporarily unavailable."
+        )
+    else:
+        logger.info(
+            "Voice trace [%s]: text-to-speech completed; elapsed=%.3fs",
+            trace_id,
+            time.perf_counter() - speech_started_at,
         )
 
     logger.info(
         "Voice trace [%s]: returning response to frontend; audio_bytes=%d "
-        "base64_chars=%d speech_error=%s total_elapsed=%.2fs",
+        "base64_chars=%d speech_error=%s total_elapsed=%.3fs",
         trace_id,
         len(speech_bytes) if audio_base64 else 0,
         len(audio_base64) if audio_base64 else 0,

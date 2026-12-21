@@ -323,8 +323,25 @@ class VoiceChatTests(unittest.TestCase):
         log_output = "\n".join(captured_logs.output)
         self.assertIn("Voice HTTP", log_output)
         self.assertIn("audio received", log_output)
+        self.assertIn("audio read completed", log_output)
+        self.assertRegex(
+            log_output,
+            r"speech-to-text completed; transcript_chars=8 elapsed=\d+\.\d{3}s",
+        )
         self.assertIn("sending transcription to the chat agent", log_output)
-        self.assertIn("chat agent response received", log_output)
+        self.assertRegex(
+            log_output,
+            r"agent context loaded and question saved; elapsed=\d+\.\d{3}s",
+        )
+        self.assertRegex(
+            log_output,
+            r"chat agent response received; answer_chars=6 elapsed=\d+\.\d{3}s",
+        )
+        self.assertIn("speech audio encoded for response", log_output)
+        self.assertRegex(
+            log_output,
+            r"text-to-speech completed; elapsed=\d+\.\d{3}s",
+        )
         self.assertIn("returning response to frontend", log_output)
 
     def test_voice_turn_transcribes_uses_agent_and_encodes_generated_audio(self):
@@ -443,6 +460,7 @@ class VoiceChatTests(unittest.TestCase):
             ),
             patch("app.main.save_user_message"),
             patch("app.main.generate_speech", side_effect=RuntimeError("TTS unavailable")),
+            self.assertLogs("app.main", level="ERROR") as captured_logs,
         ):
             result = asyncio.run(
                 voice_chat(
@@ -460,6 +478,10 @@ class VoiceChatTests(unittest.TestCase):
         self.assertEqual(result.answer, "Text answer")
         self.assertIsNone(result.audio_base64)
         self.assertIn("audio generation", result.speech_error)
+        self.assertRegex(
+            "\n".join(captured_logs.output),
+            r"Gemini TTS request failed; elapsed=\d+\.\d{3}s",
+        )
 
     def test_oversized_recording_is_rejected_before_transcription(self):
         with (

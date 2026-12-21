@@ -683,6 +683,7 @@ function ChatApp() {
       throw new Error('Audio playback is not initialized.')
     }
 
+    const decodeStartedAt = performance.now()
     await playbackContext.resume()
     const encodedAudio = audioBytes.buffer.slice(
       audioBytes.byteOffset,
@@ -690,17 +691,26 @@ function ChatApp() {
     )
     const audioBuffer = await playbackContext.decodeAudioData(encodedAudio)
     if (startToken !== voiceStartTokenRef.current) return
+    console.info('[voice] Response audio decoded.', {
+      traceId,
+      decodeElapsedMs: Math.round(performance.now() - decodeStartedAt),
+      audioDurationMs: Math.round(audioBuffer.duration * 1000),
+    })
 
     const source = playbackContext.createBufferSource()
     source.buffer = audioBuffer
     source.connect(playbackContext.destination)
     voicePlaybackSourcesRef.current.add(source)
+    const playbackStartedAt = performance.now()
     source.onended = () => {
       voicePlaybackSourcesRef.current.delete(source)
       if (voicePlaybackContextRef.current !== playbackContext) return
       setIsSpeaking(false)
       setVoiceStatus('Reply complete. Tap Speak to EduPilot to ask again.')
-      console.info('[voice] Response playback finished.', { traceId })
+      console.info('[voice] Response playback finished.', {
+        traceId,
+        playbackElapsedMs: Math.round(performance.now() - playbackStartedAt),
+      })
     }
     source.start()
     setIsSpeaking(true)
@@ -1348,6 +1358,7 @@ function ChatApp() {
       voiceSessionContextRef.current = {
         conversationId: activeConversationId,
         selection: { ...modelSelection },
+        recordingStartedAt: performance.now(),
         conversationHistory: previousContext?.conversationId === activeConversationId
           ? previousContext.conversationHistory
           : activeConversation?.conversation_history ?? [],
@@ -1444,9 +1455,19 @@ function ChatApp() {
     voiceRequestRef.current = controller
     setIsSending(true)
     setVoiceStatus('Transcribing your question and preparing a spoken reply…')
+    const requestStartedAt = performance.now()
+    const recordingDurationMs = context.recordingStartedAt
+      ? Math.round(requestStartedAt - context.recordingStartedAt)
+      : null
+    let traceId = null
     try {
       const formData = new FormData()
-      formData.append('audio', pcmChunksToWav(audioChunks), 'voice-question.wav')
+      const audioEncodingStartedAt = performance.now()
+      const wavAudio = pcmChunksToWav(audioChunks)
+      const audioEncodingElapsedMs = Math.round(
+        performance.now() - audioEncodingStartedAt,
+      )
+      formData.append('audio', wavAudio, 'voice-question.wav')
       formData.append('conversation_id', String(context.conversationId))
       formData.append('branch_id', String(branchId))
       formData.append('provider', context.selection.provider)
@@ -1455,13 +1476,31 @@ function ChatApp() {
         'conversation_history',
         JSON.stringify(context.conversationHistory ?? []),
       )
+      console.info('[voice] Audio prepared for transcription.', {
+        recordingDurationMs,
+        audioBytes: wavAudio.size,
+        encodingElapsedMs: audioEncodingElapsedMs,
+      })
 
+      const fetchStartedAt = performance.now()
       const response = await fetch(VOICE_ENDPOINT, {
         method: 'POST',
         body: formData,
         signal: controller.signal,
       })
+      traceId = response.headers.get('X-Request-ID')
+      console.info('[voice] Voice API response received.', {
+        traceId,
+        status: response.status,
+        requestElapsedMs: Math.round(performance.now() - fetchStartedAt),
+      })
+      const responseParseStartedAt = performance.now()
       const result = await response.json().catch(() => ({}))
+      console.info('[voice] Voice API response parsed.', {
+        traceId: result.trace_id || traceId,
+        parseElapsedMs: Math.round(performance.now() - responseParseStartedAt),
+        totalRequestElapsedMs: Math.round(performance.now() - requestStartedAt),
+      })
       if (!response.ok) {
         throw new Error(result.detail || `The voice request failed (${response.status}).`)
       }
@@ -1510,10 +1549,16 @@ function ChatApp() {
         return
       }
 
+      const base64DecodeStartedAt = performance.now()
       const audioBytes = Uint8Array.from(
         atob(result.audio_base64),
         (character) => character.charCodeAt(0),
       )
+      console.info('[voice] Response audio decoded from transfer format.', {
+        traceId: result.trace_id,
+        audioBytes: audioBytes.byteLength,
+        decodeElapsedMs: Math.round(performance.now() - base64DecodeStartedAt),
+      })
       try {
         await playGeneratedVoiceResponse(audioBytes, result.trace_id, startToken)
       } catch (error) {
@@ -1523,6 +1568,11 @@ function ChatApp() {
       }
       setIsSending(false)
     } catch (error) {
+      console.error('[voice] Voice turn failed.', {
+        traceId,
+        elapsedMs: Math.round(performance.now() - requestStartedAt),
+        error,
+      })
       if (startToken === voiceStartTokenRef.current && !controller.signal.aborted) {
         setIsSending(false)
         setVoiceStatus(error.message || 'Could not process your voice question.')

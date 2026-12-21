@@ -71,7 +71,8 @@ def transcribe_audio(
     )
     transcription = response.text.strip() if response.text else ""
     logger.info(
-        "Voice trace [%s]: Gemini STT response received; transcript_chars=%d elapsed=%.2fs",
+        "Voice trace [%s]: Gemini STT response received; "
+        "transcript_chars=%d elapsed=%.3fs",
         trace_id,
         len(transcription),
         time.perf_counter() - started_at,
@@ -121,7 +122,8 @@ def generate_speech(text: str, trace_id: str = "untracked") -> bytes:
         raise RuntimeError("Gemini did not return audio data.")
     audio_bytes = base64.b64decode(response.output_audio.data)
     logger.info(
-        "Voice trace [%s]: Gemini TTS audio received; audio_bytes=%d elapsed=%.2fs",
+        "Voice trace [%s]: Gemini TTS audio received; "
+        "audio_bytes=%d elapsed=%.3fs",
         trace_id,
         len(audio_bytes),
         time.perf_counter() - started_at,
