@@ -2399,10 +2399,17 @@ function ChatApp() {
               <header className="voice-mode-header">
                 <div className="voice-mode-brand">
                   <img src="/agent-logo.png" alt="" />
-                  <span>
-                    EduPilot voice · {voiceModel?.name ?? 'Gemini Transcribe + Flash TTS'}
+                  <span className="voice-mode-brand-copy">
+                    <strong>EduPilot voice</strong>
+                    <span title={voiceModel?.name}>
+                      {voiceModel?.name ?? 'Gemini Transcribe + Flash TTS'}
+                    </span>
                   </span>
                 </div>
+                <span className="voice-mode-badge">
+                  <span aria-hidden="true" />
+                  Voice mode
+                </span>
                 <button
                   type="button"
                   className="icon-button"
