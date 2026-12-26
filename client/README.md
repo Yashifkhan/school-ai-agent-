@@ -19,7 +19,10 @@ npm run dev
 
 The Vite development server proxies `/api` and `/health` to
 `http://127.0.0.1:8000`. Set `VITE_API_PROXY_TARGET` to use a different local
-backend URL.
+backend URL. Keep `VITE_API_BASE_URL` unset during local development so
+requests use this proxy and appear in the local backend terminal. The
+production frontend uses its configured API URL; its backend logs are available
+in the Render service logs, not the local terminal.
 
 Production builds use `VITE_API_BASE_URL` from `.env.production`; override it
 at build time if the API has a different origin. Otherwise, serve the frontend
@@ -47,3 +50,10 @@ authorization boundary. Use only for local development until proper
 authentication is implemented. The server validates empty input, reports API
 errors, and supports retry. The sidebar's Branch profile modal shows the
 branch details returned at login, excluding the password.
+
+Selecting the microphone starts a turn-based voice session. The client records
+each question and sends it to the server, where Gemini 3.5 Transcribe converts
+it to text, the selected school-agent model prepares an answer, and Gemini 3.8
+Flash TTS returns spoken audio. The answer is spoken rather than shown as chat
+text; recognized questions are saved in the current chat. This pipeline uses
+HTTP uploads rather than the Gemini Live WebSocket handshake.

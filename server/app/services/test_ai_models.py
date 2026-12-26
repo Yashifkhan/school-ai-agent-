@@ -7,9 +7,16 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from app.agent.response_node import response_node
 from app.agent.nodes import classify_query
-from app.main import ChatRequest, chat
+from app.main import (
+    MAX_AGENT_HISTORY_MESSAGES,
+    ChatRequest,
+    chat,
+    run_agent,
+)
 from app.services.ai_models import (
     AIProviderNotConfigured,
+    CHAT_API_MAX_RETRIES,
+    CHAT_API_TIMEOUT_SECONDS,
     InvalidAISelection,
     MAX_OUTPUT_TOKENS,
     _get_chat_model,
@@ -33,6 +40,7 @@ class AIModelSelectionTests(unittest.TestCase):
         providers = {provider["id"]: provider for provider in catalog["providers"]}
         self.assertFalse(providers["gemini"]["configured"])
         self.assertTrue(providers["groq"]["configured"])
+        self.assertFalse(catalog["voice_model"]["configured"])
 
     def test_resolve_rejects_models_outside_provider_allowlist(self):
         with patch.dict(os.environ, {"GROQ_API_KEY": "configured"}):
@@ -72,7 +80,11 @@ class AIModelSelectionTests(unittest.TestCase):
             "gemini-3.5-flash-lite",
         }
 
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "configured"}):
+        with patch.dict(os.environ, {
+            "GEMINI_API_KEY": "configured",
+            "GEMINI_TRANSCRIBE_MODEL": "gemini-3.5-transcribe",
+            "GEMINI_TTS_MODEL": "gemini-3.8-flash-tts",
+        }):
             catalog = get_model_catalog()
 
         gemini = next(
@@ -80,6 +92,17 @@ class AIModelSelectionTests(unittest.TestCase):
         )
         model_ids = {item["id"] for item in gemini["models"]}
         self.assertEqual(model_ids, requested_models)
+        self.assertEqual(
+            catalog["voice_model"],
+            {
+                "id": "gemini-3.5-transcribe",
+                "name": "Gemini 3.5 Transcribe + Gemini 3.8 Flash TTS",
+                "transcription_model": "gemini-3.5-transcribe",
+                "tts_model": "gemini-3.8-flash-tts",
+                "live_model": "gemini-3.8-live",
+                "configured": True,
+            },
+        )
         self.assertEqual(
             resolve_ai_selection("gemini", "gemini-3.7-flash"),
             ("gemini", "gemini-3.7-flash"),
@@ -129,8 +152,8 @@ class AIModelSelectionTests(unittest.TestCase):
             model="gemini-3.8-flash",
             google_api_key="gemini-key",
             max_output_tokens=MAX_OUTPUT_TOKENS,
-            timeout=20,
-            max_retries=1,
+            timeout=CHAT_API_TIMEOUT_SECONDS,
+            max_retries=CHAT_API_MAX_RETRIES,
         )
 
         with (
@@ -142,9 +165,36 @@ class AIModelSelectionTests(unittest.TestCase):
             model="openai/gpt-oss-20b",
             api_key="groq-key",
             max_tokens=MAX_OUTPUT_TOKENS,
-            timeout=20,
-            max_retries=1,
+            timeout=CHAT_API_TIMEOUT_SECONDS,
+            max_retries=CHAT_API_MAX_RETRIES,
         )
+
+    def test_agent_limits_history_sent_to_model_calls(self):
+        history = [
+            {"role": "user", "content": f"Question {index}"}
+            for index in range(MAX_AGENT_HISTORY_MESSAGES + 3)
+        ]
+
+        async def run():
+            graph = Mock()
+            graph.ainvoke = AsyncMock(return_value={"final_answer": "Answer"})
+            with patch("app.agent.graph.agent_graph", graph):
+                await run_agent(
+                    "Current question",
+                    "123",
+                    "gemini",
+                    "gemini-3.8-flash",
+                    history,
+                    1,
+                )
+
+            submitted_state = graph.ainvoke.await_args.args[0]
+            self.assertEqual(
+                submitted_state["conversation_history"],
+                history[-MAX_AGENT_HISTORY_MESSAGES:],
+            )
+
+        asyncio.run(run())
 
     def test_classifier_passes_runtime_callbacks_to_model(self):
         config = {"callbacks": [Mock()]}

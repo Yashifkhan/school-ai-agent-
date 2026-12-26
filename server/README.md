@@ -59,6 +59,39 @@ For chat and student-data endpoints, set `IS_DB_CONNECT=true` and provide
 - `DELETE /api/conversations/{conversation_id}?branch_id=<id>` — deletes a
   branch chat and its messages.
 - `POST /api/chat` — runs a question through the agent.
+- `WS /api/voice/live` — streams microphone audio to Gemini 3.8 Live and
+  streams spoken responses back. This direct Live API path is retained for
+  future use and is not used by the current client. Supply `conversation_id`,
+  `branch_id`, and optional text-agent `provider` and `model` as query fields.
+- `POST /api/voice` — transcribes an audio recording, sends the transcription
+  with `GEMINI_TRANSCRIBE_MODEL` (default `gemini-3.5-transcribe`), routes it
+  through the selected school agent, then generates spoken output with
+  `GEMINI_TTS_MODEL` (default `gemini-3.8-flash-tts`). It saves the recognized
+  question and returns the answer as audio without storing it as chat text.
+
+The chat composer uses the turn-based `POST /api/voice` pipeline: the browser
+records 16 kHz PCM, wraps it as WAV, and uploads it after the user selects
+**Send question**. The modal shows listening, processing, and speaking states.
+Microphone access requires HTTPS (or localhost).
+
+The voice pipeline requires the server-side `GEMINI_API_KEY` in addition to a
+configured text-agent provider. `POST /api/voice` accepts multipart form fields
+`audio`, `conversation_id`, `branch_id`, and optional `provider` and `model`;
+it may also accept a JSON-encoded `conversation_history`; it returns
+`transcription`, `answer`, optional `usage`, and WAV `audio_base64`. Configure
+the transcription and speech models with `GEMINI_TRANSCRIBE_MODEL` and
+`GEMINI_TTS_MODEL`. The separate-model client path does not open a Gemini Live
+WebSocket; the retained `WS /api/voice/live` endpoint has a 30-second handshake
+timeout.
+
+Uploaded audio is processed for the request and is not stored. Voice turns
+save recognized user questions, keep prior answers in the active client-side
+conversation context, and return answers as speech without saving them as chat
+messages. Voice logs use the request trace ID and report elapsed time for audio
+upload reading, speech-to-text, agent context/database work, the agent response,
+text-to-speech, audio encoding, and the complete HTTP request. The browser
+console reports recording/encoding, request/response parsing, audio decoding,
+and playback durations using that same trace ID.
 
 The `chats` and `messages` tables must exist in PostgreSQL using the supplied
 schema. Creating a chat requires a `branch_id`; its database-generated numeric
